@@ -218,7 +218,7 @@ def test_explicit_regulatory_semantics_survive_csv_without_rewriting_source(tmp_
     raw,revision=library.reference_genbank(db);before=stats(db);fake_builder(monkeypatch)
     out=tmp_path/'index';library_index.build_index(out,db,profile='parts')
     m=json.loads((out/'manifest.json').read_text());entry=m['entries'][0]
-    assert m['schema_version']==3 and m['search_type_policy']==library_index.SEARCH_TYPE_POLICY
+    assert m['schema_version']==4 and m['search_type_policy']==library_index.SEARCH_TYPE_POLICY
     assert entry['type']=='regulatory' and entry['engine_type']==engine_type and entry['engine_type_basis']=='explicit-source-regulatory-role'
     with (out/'descriptions.csv').open() as stream:row=next(csv.DictReader(stream))
     assert row['type']==engine_type and '"type": "regulatory"' in row['blurb'] and '"engine_type": "'+engine_type+'"' in row['blurb']
@@ -250,3 +250,58 @@ def test_schema_two_retains_its_hash_contract_and_new_type_policy_is_verified(tm
     m['index_fingerprint']=hashlib.sha256(json.dumps({k:m[k] for k in keys},sort_keys=True).encode()).hexdigest();path.write_text(json.dumps(m))
     checked=library_index.index_status(out)
     assert checked['ready'] and checked['search_type_policy']=='source-type-passthrough-v1'
+
+
+def test_wrapped_hash_is_normalized_and_bound_to_canonical_dna_without_editing_source(tmp_path,monkeypatch):
+    db=seeded(tmp_path);before=stats(db);raw,revision=library.reference_genbank(db)
+    parsed=read_bytes(raw,'references.gb')[0];recorded=parsed.features[0].qualifiers['library_part_sha256'][0]
+    assert len(recorded)>64 and len(''.join(recorded.split()))==64 # real GenBank wrap roundtrip
+    fake_builder(monkeypatch);out=tmp_path/'index';checked=library_index.build_index(out,db)
+    m=json.loads((out/'manifest.json').read_text());entry=m['entries'][0]
+    assert entry['part_sha256']==hashlib.sha256(parsed.sequence.encode()).hexdigest()
+    assert entry['part_sha256_raw']==recorded and checked['part_identity']=='verified'
+    with (out/'descriptions.csv').open() as stream:row=next(csv.DictReader(stream))
+    assert json.loads(row['blurb'].split('unverified. ',1)[1])['part_sha256']==entry['part_sha256']
+    assert (out/'references.gb').read_bytes()==raw and library.reference_genbank(db)==(raw,revision) and stats(db)==before
+
+
+@pytest.mark.parametrize('values',[[],['not-a-hash'],['0'*64],['0'*64,'1'*64]])
+def test_invalid_or_dna_mismatched_reference_identity_fails_before_builder(tmp_path,monkeypatch,values):
+    db=seeded(tmp_path);raw,revision=library.reference_genbank(db);c=read_bytes(raw,'references.gb')[0]
+    c.features[0].qualifiers['library_part_sha256']=values
+    monkeypatch.setattr(library,'reference_genbank',lambda path:(to_genbank(c),revision))
+    monkeypatch.setattr(library_index.engine,'executable',lambda:pytest.fail('Invalid identity must fail before engine use.'))
+    with pytest.raises(ValueError,match='SHA-256'):library_index.build_index(tmp_path/'index',db)
+    assert not (tmp_path/'index').exists()
+
+
+def test_identity_check_rejects_inconsistent_mapping_even_with_recomputed_manifest_fingerprint(tmp_path,monkeypatch):
+    db=seeded(tmp_path);fake_builder(monkeypatch);out=tmp_path/'index';library_index.build_index(out,db)
+    path=out/'manifest.json';original=json.loads(path.read_text())
+    for change in ('hash','duplicate','missing'):
+        m=json.loads(json.dumps(original))
+        if change=='hash':m['entries'][0]['part_sha256']='0'*64
+        elif change=='duplicate':m['entries'].append(m['entries'][0])
+        else:m['entries']=[]
+        m['index_fingerprint']=library_index._fingerprint(m);path.write_text(json.dumps(m))
+        checked=library_index.index_status(out)
+        assert not checked['ready'] and checked['part_identity']=='not_verified' and 'identity' in checked['reason']
+
+
+def test_schema_three_bytes_still_verify_without_claiming_new_identity_validation(tmp_path,monkeypatch):
+    db=seeded(tmp_path);fake_builder(monkeypatch);out=tmp_path/'index';library_index.build_index(out,db)
+    path=out/'manifest.json';m=json.loads(path.read_text());m['schema_version']=3;m.pop('part_identity_policy')
+    m['index_fingerprint']=library_index._fingerprint(m);path.write_text(json.dumps(m))
+    checked=library_index.index_status(out)
+    assert checked['ready'] and checked['part_identity']=='not_verified' and checked['part_identity_policy']=='legacy-unchecked'
+
+
+def test_identity_validation_includes_search_fasta_even_when_file_hashes_are_recomputed(tmp_path,monkeypatch):
+    db=seeded(tmp_path);fake_builder(monkeypatch);out=tmp_path/'index';library_index.build_index(out,db)
+    path=out/'manifest.json';m=json.loads(path.read_text());fasta=out/'parts.fasta'
+    text=fasta.read_text();header,sequence=text.strip().split('\n');sequence=('A' if sequence[0]!='A' else 'C')+sequence[1:]
+    fasta.write_text(header+'\n'+sequence+'\n')
+    m['files']['parts.fasta']={'sha256':hashlib.sha256(fasta.read_bytes()).hexdigest(),'bytes':fasta.stat().st_size}
+    m['index_fingerprint']=library_index._fingerprint(m);path.write_text(json.dumps(m))
+    checked=library_index.index_status(out)
+    assert not checked['ready'] and checked['part_identity']=='not_verified' and 'Search part identity' in checked['reason']

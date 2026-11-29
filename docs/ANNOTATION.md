@@ -110,6 +110,30 @@ This standalone index is intended for evaluation. Deposited labels can be incomp
 
 Imported annotations may themselves be wrong. Exact matches and pLannotate calls produce sequence-based assignments. User edits are manual decisions. None is an experimentally validated function, expression result, or binding measurement merely because a figure displays it.
 
+## Verify canonical part identities
+
+New indexes use manifest schema 4. GenBank line wrapping can insert whitespace
+inside long machine identifiers when a reader rejoins qualifier lines. The builder
+normalizes whitespace only in the library part SHA-256 identifier, then requires
+64 hex digits and verifies the value against the canonical reference DNA before
+calling an external builder. Malformed, multiple or DNA-mismatched values fail.
+
+The manifest records the verified `part_sha256` and the untouched parsed qualifier
+as `part_sha256_raw`. Source files, sequence, coordinates and other qualifiers are
+not rewritten. Schema-4 status checks independently bind every indexed and
+excluded entry to its recorded reference sequence, including completeness,
+unique entry IDs and indexed FASTA sequences in their biological orientation.
+`part_identity: verified` is separate from reference freshness,
+query coverage and biological validity. The identity policy is fingerprinted.
+
+Schema 1/2/3 snapshots keep their original byte-integrity contracts and report
+`part_identity: not_verified` / `part_identity_policy: legacy-unchecked`.
+Previously built private snapshots may contain whitespace in their part-ID fields;
+they are retained unchanged. Rebuild in a new directory for verified identities.
+Structured manifests/CSV metadata are authoritative for these identifiers;
+free-text GenBank notes may be wrapped again and should not be treated as a
+lossless machine-ID store. No custom index is automatically activated.
+
 ## Preserve explicit regulatory semantics in custom indexes
 
 New indexes use manifest schema 3 and record the integrity-protected

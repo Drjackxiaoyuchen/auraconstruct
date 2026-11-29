@@ -5,6 +5,7 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -20,6 +21,43 @@ PROFILES={'source':SELECTION_POLICY,'parts':'eligible-parts-without-context-role
 CONTEXT_ROLES=frozenset(('generic','region','engineered_region'))
 SEARCH_TYPE_POLICY='explicit-regulatory-role-v1'
 REGULATORY_TYPES={'promoter':'promoter','terminator':'terminator','rbs':'RBS','operator':'operator','polya':'polyA_signal'}
+PART_IDENTITY_POLICY='canonical-sequence-sha256-v1'
+
+
+def _part_identity(construct):
+    if len(construct.features)!=1:raise ValueError('Reference must contain exactly one part feature.')
+    values=construct.features[0].qualifiers.get('library_part_sha256',[])
+    if not isinstance(values,list) or len(values)!=1 or not isinstance(values[0],str):
+        raise ValueError('Reference must contain exactly one library part SHA-256 identifier.')
+    raw=values[0];digest=''.join(raw.split()).lower()
+    if not re.fullmatch('[0-9a-f]{64}',digest):raise ValueError('Invalid library part SHA-256 identifier.')
+    canonical=min(construct.sequence,str(Seq(construct.sequence).reverse_complement()))
+    if construct.sequence!=canonical or hashlib.sha256(canonical.encode()).hexdigest()!=digest:
+        raise ValueError('Library part SHA-256 does not match its canonical reference DNA.')
+    return digest,raw
+
+
+def _verify_part_identities(manifest,root):
+    records=read_bytes((root/'references.gb').read_bytes(),'references.gb')
+    expected={f'part_{i:06d}':(*_part_identity(c),c) for i,c in enumerate(records,1)}
+    seen=set()
+    for entry in manifest['entries']+manifest['skipped']:
+        key=entry['id']
+        if key in seen or key not in expected:raise ValueError('Index part identity mapping is duplicated or unknown.')
+        seen.add(key);digest,raw,c=expected[key]
+        if (entry.get('part_sha256')!=digest or entry.get('part_sha256_raw')!=raw or
+            entry.get('source_orientation')!=c.features[0].strand):
+            raise ValueError('Index part identity does not match the recorded reference DNA and qualifier.')
+    if seen!=set(expected):raise ValueError('Index part identity mapping is incomplete.')
+    search_records=read_bytes((root/'parts.fasta').read_bytes(),'parts.fasta')
+    indexed={e['id'] for e in manifest['entries']};seen=set()
+    for query in search_records:
+        key=query.name
+        if key in seen or key not in indexed:raise ValueError('Search part identity mapping is duplicated or unknown.')
+        seen.add(key);c=expected[key][2]
+        sequence=c.sequence if c.features[0].strand==1 else str(Seq(c.sequence).reverse_complement())
+        if query.sequence!=sequence:raise ValueError('Search part identity does not match the reference DNA orientation.')
+    if seen!=indexed:raise ValueError('Search part identity mapping is incomplete.')
 
 
 def _sha(path):
@@ -33,31 +71,42 @@ def _fingerprint(manifest):
     keys=('schema_version','reference_revision','reference_policy','selection_policy','engine_version',
           'method','config','entries','skipped','files')
     if manifest['schema_version']>=2:keys+=('profile',)
-    if manifest['schema_version']==3:keys+=('search_type_policy',)
+    if manifest['schema_version']>=3:keys+=('search_type_policy',)
+    if manifest['schema_version']==4:keys+=('part_identity_policy',)
     return hashlib.sha256(json.dumps({k:manifest[k] for k in keys},sort_keys=True).encode()).hexdigest()
 
 
 def index_status(directory,*,check_current=False,path=None):
     """Verify recorded bytes and metadata; this does not execute an annotation query."""
     root=Path(directory).resolve();result={'ready':False,'files_checked':0,'bytes_checked':0,
+        'part_identity':'not_verified',
         'freshness':'not_checked','freshness_reason':'Current library comparison was not requested.'}
     try:
         m=json.loads((root/'manifest.json').read_text())
         if not isinstance(m,dict):raise ValueError('Index manifest must be a JSON object.')
-        if m.get('schema_version') not in (1,2,3) or m.get('status')!='ready':raise ValueError('Index build is not ready.')
+        if m.get('schema_version') not in (1,2,3,4) or m.get('status')!='ready':raise ValueError('Index build is not ready.')
         profile='source' if m['schema_version']==1 else m.get('profile')
         if m['schema_version']>=2 and (profile not in PROFILES or m.get('selection_policy')!=PROFILES[profile]):
             raise ValueError('Index profile and selection policy are inconsistent.')
-        if m['schema_version']==3 and m.get('search_type_policy')!=SEARCH_TYPE_POLICY:
+        if m['schema_version']>=3 and m.get('search_type_policy')!=SEARCH_TYPE_POLICY:
             raise ValueError('Index search type policy is unsupported.')
+        if m['schema_version']==4 and m.get('part_identity_policy')!=PART_IDENTITY_POLICY:
+            raise ValueError('Index part identity policy is unsupported.')
+        if m['schema_version']==4 and (not isinstance(m.get('files'),dict) or
+                                      not {'references.gb','parts.fasta'} <= m['files'].keys()):
+            raise ValueError('Index reference snapshot is missing from its integrity manifest.')
         if m.get('config')!='databases.yml' or m['config'] not in m.get('files',{}):raise ValueError('Index configuration is missing.')
         for name,file_path,expected in engine._database_files(m,str(root)):
             if _sha(file_path)!=expected:raise ValueError('Index checksum mismatch: '+name)
             result['files_checked']+=1;result['bytes_checked']+=file_path.stat().st_size
         if _fingerprint(m)!=m.get('index_fingerprint'):raise ValueError('Index manifest fingerprint mismatch.')
+        if m['schema_version']==4:
+            _verify_part_identities(m,root)
+            result['part_identity']='verified'
         result.update(ready=True,index_fingerprint=m['index_fingerprint'],reference_revision=m['reference_revision'],
                       entries=len(m['entries']),skipped=len(m['skipped']),profile=profile,config=str(root/m['config']),
-                      search_type_policy=m.get('search_type_policy') if m['schema_version']==3 else 'source-type-passthrough-v1',
+                      search_type_policy=m.get('search_type_policy') if m['schema_version']>=3 else 'source-type-passthrough-v1',
+                      part_identity_policy=m.get('part_identity_policy') if m['schema_version']==4 else 'legacy-unchecked',
                       reason='Recorded index files and provenance passed verification; query behavior is checked separately.')
     except (OSError,ValueError,KeyError,TypeError) as exc:result['reason']=str(exc)
     if check_current:
@@ -81,8 +130,9 @@ def build_index(directory,path=None,timeout=180,*,profile='source'):
     raw,revision=library.reference_genbank(path)
     records=read_bytes(raw,'references.gb');entries=[];skipped=[];sequences=[]
     for i,c in enumerate(records,1):
+        digest,raw_digest=_part_identity(c)
         f=c.features[0];q=f.qualifiers
-        entry={'id':f'part_{i:06d}','part_sha256':q['library_part_sha256'][0],
+        entry={'id':f'part_{i:06d}','part_sha256':digest,'part_sha256_raw':raw_digest,
                'name':f.label,'type':f.type,'role':f.role,'source_orientation':f.strand,
                'aliases':q['library_aliases'],'source_urls':q['library_source_urls'],'licenses':q['library_licenses'],
                'role_resolution':q.get('library_role_choice',['legacy-consensus'])[0],
@@ -111,9 +161,10 @@ def build_index(directory,path=None,timeout=180,*,profile='source'):
     if version.returncode:raise ValueError('Cannot read pLannotate version: '+(version.stderr or version.stdout)[-500:])
     if not version.stdout.strip():raise ValueError('pLannotate did not report a version.')
     root=Path(directory).resolve();root.mkdir(parents=True,exist_ok=False)
-    m={'schema_version':3,'status':'building','created_utc':datetime.now(timezone.utc).isoformat(),
+    m={'schema_version':4,'status':'building','created_utc':datetime.now(timezone.utc).isoformat(),
        'reference_revision':revision,'reference_policy':library.REFERENCE_POLICY,'selection_policy':PROFILES[profile],'profile':profile,
        'search_type_policy':SEARCH_TYPE_POLICY,
+       'part_identity_policy':PART_IDENTITY_POLICY,
        'engine_version':version.stdout.splitlines()[0].strip(),'method':'blastn','config':'databases.yml',
        'entries':entries,'skipped':skipped}
     manifest=root/'manifest.json'
