@@ -14,7 +14,7 @@ import subprocess
 from Bio.Seq import Seq
 
 from . import engine,library
-from .sequence_io import read_bytes
+from .sequence_io import read_bytes,from_dict
 
 SELECTION_POLICY='eligible-source-semantics-without-unresolved-conflicts-v2'
 PROFILES={'source':SELECTION_POLICY,'parts':'eligible-parts-without-context-roles-or-unresolved-conflicts-v1'}
@@ -22,6 +22,20 @@ CONTEXT_ROLES=frozenset(('generic','region','engineered_region'))
 SEARCH_TYPE_POLICY='explicit-regulatory-role-v1'
 REGULATORY_TYPES={'promoter':'promoter','terminator':'terminator','rbs':'RBS','operator':'operator','polya':'polyA_signal'}
 PART_IDENTITY_POLICY='canonical-sequence-sha256-v1'
+METADATA_POLICY='structured-reference-json-v1'
+
+
+def _metadata_fields(c):
+    f=c.features[0];q=f.qualifiers
+    return dict(name=f.label,type=f.type,role=f.role,aliases=q['library_aliases'],
+                source_urls=q['library_source_urls'],licenses=q['library_licenses'],
+                role_resolution=q.get('library_role_choice',['legacy-consensus'])[0],
+                role_alternatives=q.get('library_role_alts',[f.role]),type_alternatives=q.get('library_type_alts',[f.type]))
+
+
+def _description_row(entry,revision):
+    blurb='Source annotation; function unverified. '+json.dumps({'library_revision':revision,**entry},sort_keys=True)
+    return dict(sseqid=entry['id'],name=entry['name'],type=entry['engine_type'],blurb=blurb)
 
 
 def _part_identity(construct):
@@ -39,6 +53,18 @@ def _part_identity(construct):
 
 def _verify_part_identities(manifest,root):
     records=read_bytes((root/'references.gb').read_bytes(),'references.gb')
+    if manifest['schema_version']==5:
+        snapshot=json.loads((root/'references.json').read_text())
+        if (not isinstance(snapshot,dict) or snapshot.get('schema_version')!=1 or snapshot.get('reference_policy')!=manifest['reference_policy'] or
+            library.metadata_revision(snapshot)!=manifest['metadata_revision']):
+            raise ValueError('Structured reference metadata revision mismatch.')
+        exact=[from_dict(c) for c in snapshot['records']]
+        if [c.to_dict() for c in exact]!=snapshot['records']:
+            raise ValueError('Structured reference record metadata is inconsistent with its DNA/model.')
+        def shape(c):return _part_identity(c)[0],c.sequence,c.features[0].strand
+        if [shape(c) for c in records]!=[shape(c) for c in exact]:
+            raise ValueError('Structured reference DNA differs from the GenBank snapshot.')
+        records=exact
     expected={f'part_{i:06d}':(*_part_identity(c),c) for i,c in enumerate(records,1)}
     seen=set()
     for entry in manifest['entries']+manifest['skipped']:
@@ -48,6 +74,8 @@ def _verify_part_identities(manifest,root):
         if (entry.get('part_sha256')!=digest or entry.get('part_sha256_raw')!=raw or
             entry.get('source_orientation')!=c.features[0].strand):
             raise ValueError('Index part identity does not match the recorded reference DNA and qualifier.')
+        if manifest['schema_version']==5 and any(entry.get(k)!=v for k,v in _metadata_fields(c).items()):
+            raise ValueError('Index metadata differs from its structured source snapshot.')
     if seen!=set(expected):raise ValueError('Index part identity mapping is incomplete.')
     search_records=read_bytes((root/'parts.fasta').read_bytes(),'parts.fasta')
     indexed={e['id'] for e in manifest['entries']};seen=set()
@@ -58,6 +86,10 @@ def _verify_part_identities(manifest,root):
         sequence=c.sequence if c.features[0].strand==1 else str(Seq(c.sequence).reverse_complement())
         if query.sequence!=sequence:raise ValueError('Search part identity does not match the reference DNA orientation.')
     if seen!=indexed:raise ValueError('Search part identity mapping is incomplete.')
+    if manifest['schema_version']==5:
+        with (root/'descriptions.csv').open(newline='') as stream:rows=list(csv.DictReader(stream))
+        if rows!=[_description_row(e,manifest['reference_revision']) for e in manifest['entries']]:
+            raise ValueError('Search description metadata differs from its structured source snapshot.')
 
 
 def _sha(path):
@@ -72,7 +104,8 @@ def _fingerprint(manifest):
           'method','config','entries','skipped','files')
     if manifest['schema_version']>=2:keys+=('profile',)
     if manifest['schema_version']>=3:keys+=('search_type_policy',)
-    if manifest['schema_version']==4:keys+=('part_identity_policy',)
+    if manifest['schema_version']>=4:keys+=('part_identity_policy',)
+    if manifest['schema_version']==5:keys+=('metadata_policy','metadata_revision')
     return hashlib.sha256(json.dumps({k:manifest[k] for k in keys},sort_keys=True).encode()).hexdigest()
 
 
@@ -80,33 +113,39 @@ def index_status(directory,*,check_current=False,path=None):
     """Verify recorded bytes and metadata; this does not execute an annotation query."""
     root=Path(directory).resolve();result={'ready':False,'files_checked':0,'bytes_checked':0,
         'part_identity':'not_verified',
+        'reference_metadata':'not_verified',
         'freshness':'not_checked','freshness_reason':'Current library comparison was not requested.'}
     try:
         m=json.loads((root/'manifest.json').read_text())
         if not isinstance(m,dict):raise ValueError('Index manifest must be a JSON object.')
-        if m.get('schema_version') not in (1,2,3,4) or m.get('status')!='ready':raise ValueError('Index build is not ready.')
+        if m.get('schema_version') not in (1,2,3,4,5) or m.get('status')!='ready':raise ValueError('Index build is not ready.')
         profile='source' if m['schema_version']==1 else m.get('profile')
         if m['schema_version']>=2 and (profile not in PROFILES or m.get('selection_policy')!=PROFILES[profile]):
             raise ValueError('Index profile and selection policy are inconsistent.')
         if m['schema_version']>=3 and m.get('search_type_policy')!=SEARCH_TYPE_POLICY:
             raise ValueError('Index search type policy is unsupported.')
-        if m['schema_version']==4 and m.get('part_identity_policy')!=PART_IDENTITY_POLICY:
+        if m['schema_version']>=4 and m.get('part_identity_policy')!=PART_IDENTITY_POLICY:
             raise ValueError('Index part identity policy is unsupported.')
-        if m['schema_version']==4 and (not isinstance(m.get('files'),dict) or
+        if m['schema_version']>=4 and (not isinstance(m.get('files'),dict) or
                                       not {'references.gb','parts.fasta'} <= m['files'].keys()):
             raise ValueError('Index reference snapshot is missing from its integrity manifest.')
+        if m['schema_version']==5 and (m.get('metadata_policy')!=METADATA_POLICY or
+                                      not {'references.json','descriptions.csv'} <= m['files'].keys()):
+            raise ValueError('Index structured metadata policy or snapshot is missing.')
         if m.get('config')!='databases.yml' or m['config'] not in m.get('files',{}):raise ValueError('Index configuration is missing.')
         for name,file_path,expected in engine._database_files(m,str(root)):
             if _sha(file_path)!=expected:raise ValueError('Index checksum mismatch: '+name)
             result['files_checked']+=1;result['bytes_checked']+=file_path.stat().st_size
         if _fingerprint(m)!=m.get('index_fingerprint'):raise ValueError('Index manifest fingerprint mismatch.')
-        if m['schema_version']==4:
+        if m['schema_version']>=4:
             _verify_part_identities(m,root)
             result['part_identity']='verified'
+        if m['schema_version']==5:result['reference_metadata']='verified'
         result.update(ready=True,index_fingerprint=m['index_fingerprint'],reference_revision=m['reference_revision'],
                       entries=len(m['entries']),skipped=len(m['skipped']),profile=profile,config=str(root/m['config']),
                       search_type_policy=m.get('search_type_policy') if m['schema_version']>=3 else 'source-type-passthrough-v1',
-                      part_identity_policy=m.get('part_identity_policy') if m['schema_version']==4 else 'legacy-unchecked',
+                      part_identity_policy=m.get('part_identity_policy') if m['schema_version']>=4 else 'legacy-unchecked',
+                      metadata_policy=m.get('metadata_policy','legacy-genbank'),metadata_revision=m.get('metadata_revision'),
                       reason='Recorded index files and provenance passed verification; query behavior is checked separately.')
     except (OSError,ValueError,KeyError,TypeError) as exc:result['reason']=str(exc)
     if check_current:
@@ -114,8 +153,12 @@ def index_status(directory,*,check_current=False,path=None):
             result['freshness_reason']='Verify index integrity before comparing the current library.'
         else:
             try:
-                _,revision=library.reference_genbank(path)
+                _,revision,snapshot=library.reference_export(path)
                 current=revision==result['reference_revision']
+                if m['schema_version']==5:
+                    metadata=library.metadata_revision(snapshot)
+                    result['current_metadata_revision']=metadata
+                    current=current and metadata==m['metadata_revision']
                 result.update(current_reference_revision=revision,freshness='current' if current else 'stale',
                     freshness_reason=('Recorded reference snapshot matches the current eligible library export.' if current else
                                       'Current eligible library export differs; build a new snapshot to include its changes.'))
@@ -127,16 +170,13 @@ def index_status(directory,*,check_current=False,path=None):
 def build_index(directory,path=None,timeout=180,*,profile='source'):
     if timeout<=0:raise ValueError('Index build timeout must be positive.')
     if profile not in PROFILES:raise ValueError('Unknown index profile: '+str(profile))
-    raw,revision=library.reference_genbank(path)
-    records=read_bytes(raw,'references.gb');entries=[];skipped=[];sequences=[]
+    raw,revision,snapshot=library.reference_export(path)
+    records=[from_dict(c) for c in snapshot['records']];entries=[];skipped=[];sequences=[]
     for i,c in enumerate(records,1):
         digest,raw_digest=_part_identity(c)
         f=c.features[0];q=f.qualifiers
         entry={'id':f'part_{i:06d}','part_sha256':digest,'part_sha256_raw':raw_digest,
-               'name':f.label,'type':f.type,'role':f.role,'source_orientation':f.strand,
-               'aliases':q['library_aliases'],'source_urls':q['library_source_urls'],'licenses':q['library_licenses'],
-               'role_resolution':q.get('library_role_choice',['legacy-consensus'])[0],
-               'role_alternatives':q.get('library_role_alts',[f.role]),'type_alternatives':q.get('library_type_alts',[f.type])}
+               'source_orientation':f.strand,**_metadata_fields(c)}
         # makedb's CSV has a type column but no regulatory_class column. Encode
         # an equivalent engine type only for explicit source semantics, never a
         # label heuristic or a manual display-role assignment. Keep source type.
@@ -161,10 +201,11 @@ def build_index(directory,path=None,timeout=180,*,profile='source'):
     if version.returncode:raise ValueError('Cannot read pLannotate version: '+(version.stderr or version.stdout)[-500:])
     if not version.stdout.strip():raise ValueError('pLannotate did not report a version.')
     root=Path(directory).resolve();root.mkdir(parents=True,exist_ok=False)
-    m={'schema_version':4,'status':'building','created_utc':datetime.now(timezone.utc).isoformat(),
+    m={'schema_version':5,'status':'building','created_utc':datetime.now(timezone.utc).isoformat(),
        'reference_revision':revision,'reference_policy':library.REFERENCE_POLICY,'selection_policy':PROFILES[profile],'profile':profile,
        'search_type_policy':SEARCH_TYPE_POLICY,
        'part_identity_policy':PART_IDENTITY_POLICY,
+       'metadata_policy':METADATA_POLICY,'metadata_revision':library.metadata_revision(snapshot),
        'engine_version':version.stdout.splitlines()[0].strip(),'method':'blastn','config':'databases.yml',
        'entries':entries,'skipped':skipped}
     manifest=root/'manifest.json'
@@ -172,13 +213,13 @@ def build_index(directory,path=None,timeout=180,*,profile='source'):
     save()
     try:
         (root/'references.gb').write_bytes(raw)
+        (root/'references.json').write_text(json.dumps(snapshot,indent=2,ensure_ascii=False))
         with (root/'parts.fasta').open('w') as fasta:
             for e,sequence in zip(entries,sequences):fasta.write('>'+e['id']+'\n'+sequence+'\n')
         with (root/'descriptions.csv').open('w',newline='') as stream:
             writer=csv.DictWriter(stream,fieldnames=['sseqid','name','type','blurb']);writer.writeheader()
             for e in entries:
-                blurb='Source annotation; function unverified. '+json.dumps({'library_revision':revision,**e},sort_keys=True)
-                writer.writerow(dict(sseqid=e['id'],name=e['name'],type=e['engine_type'],blurb=blurb))
+                writer.writerow(_description_row(e,revision))
         command=[exe,'makedb','-i',str(root/'parts.fasta'),'-n','auraconstruct','-m','blastn',
                  '-c',str(root/'descriptions.csv'),'-o',str(root),'--no-builtins']
         try:result=subprocess.run(command,env=env,capture_output=True,text=True,timeout=timeout,check=False)

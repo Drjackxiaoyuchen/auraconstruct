@@ -11,7 +11,7 @@ import sqlite3
 from Bio.Seq import Seq
 
 from .model import Construct, Feature, infer_role
-from .sequence_io import read_bytes, to_genbank
+from .sequence_io import read_bytes, to_genbank, from_dict
 
 REFERENCE_POLICY='source-semantics-v2'
 
@@ -155,12 +155,13 @@ def seed_demos(path=None):
     return dict(ingested_files=len(results),added_records=sum(r['added']['records'] for r in results),total=stats(path))
 
 
-def reference_genbank(path=None):
+def reference_export(path=None):
     path=Path(path or library_path())
     if not path.exists():raise ValueError('The local library is empty. Ingest annotated reference records first.')
     output=[]
     with sqlite3.connect(f'{path.resolve().as_uri()}?mode=ro',uri=True) as db:
         db.row_factory=sqlite3.Row
+        db.execute('BEGIN') # Keep source records and context queries in one read snapshot.
         for part in db.execute("SELECT * FROM parts WHERE length>=12 AND sequence NOT GLOB '*[^ACGT]*' ORDER BY id"):
             obs=[o for o in db.execute('''SELECT o.*,r.source_id FROM observations o JOIN records r ON o.record_id=r.id
                                           WHERE o.part_id=? AND o.fuzzy=0 ORDER BY o.id''',(part['id'],)) if _eligible(o)]
@@ -187,11 +188,21 @@ def reference_genbank(path=None):
                 f=Feature('part',label,kind,role,[[0,part['length']]],orientation,role_source='library-'+choice,qualifiers=q)
                 name=part['id'][:18]+('p' if orientation==1 else 'm')
                 c=Construct(name,name,part['sequence'],'linear',[f],'local-library','genbank')
-                output.append(to_genbank(c))
+                output.append(c.to_dict())
     if not output:raise ValueError('The library has no eligible source-annotated, unambiguous, non-fuzzy reference parts of at least 12 bases.')
-    raw=b''.join(output)
+    raw=b''.join(to_genbank(from_dict(c)) for c in output)
+    snapshot={'schema_version':1,'reference_policy':REFERENCE_POLICY,'records':output}
     # Exported source URLs/terms can change without adding any observation IDs.
-    return raw,_hash(b'auraconstruct-reference-v2\n'+raw)
+    return raw,_hash(b'auraconstruct-reference-v2\n'+raw),snapshot
+
+
+def metadata_revision(snapshot):
+    return _hash(b'auraconstruct-reference-metadata-v1\n'+json.dumps(snapshot,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode())
+
+
+def reference_genbank(path=None):
+    raw,revision,_=reference_export(path)
+    return raw,revision
 
 
 def annotate_library(construct,path=None):

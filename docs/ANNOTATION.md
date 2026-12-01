@@ -110,6 +110,29 @@ This standalone index is intended for evaluation. Deposited labels can be incomp
 
 Imported annotations may themselves be wrong. Exact matches and pLannotate calls produce sequence-based assignments. User edits are manual decisions. None is an experimentally validated function, expression result, or binding measurement merely because a figure displays it.
 
+## Preserve structured source metadata in private indexes
+
+New schema-5 bundles include `references.json`, built directly from one read-only
+SQLite snapshot alongside the GenBank export. The builder uses these structured
+records for exact aliases, source URLs, license notices and other source fields;
+it does not recover machine metadata by reparsing wrapped GenBank qualifiers.
+Long URLs, Unicode text and intentional spaces survive in the manifest and CSV.
+Raw source files/observations and the existing GenBank export contract are retained.
+
+`reference_metadata: verified` means the recorded structured source fields agree
+with the manifest and CSV descriptions supplied to the engine. DNA/part identity
+is checked independently against JSON, GenBank and oriented search FASTA. The
+metadata policy and deterministic metadata revision are fingerprinted. Explicit
+freshness checks compare both the eligible GenBank export and the exact structured
+metadata, so metadata-only changes cannot be hidden by text wrapping.
+
+Schema 1-4 snapshots retain their original verification contracts and report
+structured metadata as not verified. New snapshots require a new directory. This
+checks recorded provenance consistency, not source truth, licensing permission,
+compiled-engine semantic equivalence or biological function. Engine-generated
+GenBank notes can still wrap; use the structured sidecar/manifest for machine
+provenance. The studio continues to use its builtin database.
+
 ## Verify canonical part identities
 
 New indexes use manifest schema 4. GenBank line wrapping can insert whitespace

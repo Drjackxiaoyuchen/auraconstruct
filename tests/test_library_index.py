@@ -218,7 +218,7 @@ def test_explicit_regulatory_semantics_survive_csv_without_rewriting_source(tmp_
     raw,revision=library.reference_genbank(db);before=stats(db);fake_builder(monkeypatch)
     out=tmp_path/'index';library_index.build_index(out,db,profile='parts')
     m=json.loads((out/'manifest.json').read_text());entry=m['entries'][0]
-    assert m['schema_version']==4 and m['search_type_policy']==library_index.SEARCH_TYPE_POLICY
+    assert m['schema_version']==5 and m['search_type_policy']==library_index.SEARCH_TYPE_POLICY
     assert entry['type']=='regulatory' and entry['engine_type']==engine_type and entry['engine_type_basis']=='explicit-source-regulatory-role'
     with (out/'descriptions.csv').open() as stream:row=next(csv.DictReader(stream))
     assert row['type']==engine_type and '"type": "regulatory"' in row['blurb'] and '"engine_type": "'+engine_type+'"' in row['blurb']
@@ -259,7 +259,7 @@ def test_wrapped_hash_is_normalized_and_bound_to_canonical_dna_without_editing_s
     fake_builder(monkeypatch);out=tmp_path/'index';checked=library_index.build_index(out,db)
     m=json.loads((out/'manifest.json').read_text());entry=m['entries'][0]
     assert entry['part_sha256']==hashlib.sha256(parsed.sequence.encode()).hexdigest()
-    assert entry['part_sha256_raw']==recorded and checked['part_identity']=='verified'
+    assert entry['part_sha256_raw']==''.join(recorded.split()) and checked['part_identity']=='verified'
     with (out/'descriptions.csv').open() as stream:row=next(csv.DictReader(stream))
     assert json.loads(row['blurb'].split('unverified. ',1)[1])['part_sha256']==entry['part_sha256']
     assert (out/'references.gb').read_bytes()==raw and library.reference_genbank(db)==(raw,revision) and stats(db)==before
@@ -267,9 +267,9 @@ def test_wrapped_hash_is_normalized_and_bound_to_canonical_dna_without_editing_s
 
 @pytest.mark.parametrize('values',[[],['not-a-hash'],['0'*64],['0'*64,'1'*64]])
 def test_invalid_or_dna_mismatched_reference_identity_fails_before_builder(tmp_path,monkeypatch,values):
-    db=seeded(tmp_path);raw,revision=library.reference_genbank(db);c=read_bytes(raw,'references.gb')[0]
-    c.features[0].qualifiers['library_part_sha256']=values
-    monkeypatch.setattr(library,'reference_genbank',lambda path:(to_genbank(c),revision))
+    db=seeded(tmp_path);raw,revision,snapshot=library.reference_export(db)
+    snapshot['records'][0]['features'][0]['qualifiers']['library_part_sha256']=values
+    monkeypatch.setattr(library,'reference_export',lambda path:(raw,revision,snapshot))
     monkeypatch.setattr(library_index.engine,'executable',lambda:pytest.fail('Invalid identity must fail before engine use.'))
     with pytest.raises(ValueError,match='SHA-256'):library_index.build_index(tmp_path/'index',db)
     assert not (tmp_path/'index').exists()
@@ -305,3 +305,51 @@ def test_identity_validation_includes_search_fasta_even_when_file_hashes_are_rec
     m['index_fingerprint']=library_index._fingerprint(m);path.write_text(json.dumps(m))
     checked=library_index.index_status(out)
     assert not checked['ready'] and checked['part_identity']=='not_verified' and 'Search part identity' in checked['reason']
+
+
+def test_structured_metadata_preserves_long_urls_and_exact_terms_through_builder(tmp_path,monkeypatch):
+    db=tmp_path/'library.db';url='https://example.org/source/'+('long-path-'*24)
+    terms='Local use only.  '+('Preserve β and two  spaces. '*12)
+    ingest(to_genbank(source()),'source.gb',source_url=url,license_notice=terms,path=db)
+    raw,revision,snapshot=library.reference_export(db);before=stats(db)
+    assert read_bytes(raw,'ref.gb')[0].features[0].qualifiers['library_source_urls']!=[url]
+    fake_builder(monkeypatch);out=tmp_path/'index';checked=library_index.build_index(out,db)
+    saved=json.loads((out/'references.json').read_text());assert saved==snapshot
+    m=json.loads((out/'manifest.json').read_text());entry=m['entries'][0]
+    assert entry['source_urls']==[url] and entry['licenses']==[terms]
+    with (out/'descriptions.csv').open() as stream:row=next(csv.DictReader(stream))
+    metadata=json.loads(row['blurb'].split('unverified. ',1)[1]);assert metadata['source_urls']==[url] and metadata['licenses']==[terms]
+    assert checked['reference_metadata']=='verified' and checked['part_identity']=='verified'
+    assert library.reference_export(db)==(raw,revision,snapshot) and stats(db)==before
+
+
+def test_metadata_entry_mismatch_is_rejected_and_metadata_only_changes_are_stale(tmp_path,monkeypatch):
+    db=seeded(tmp_path);fake_builder(monkeypatch);out=tmp_path/'index';library_index.build_index(out,db)
+    path=out/'manifest.json';m=json.loads(path.read_text());m['entries'][0]['licenses']=['different terms']
+    m['index_fingerprint']=library_index._fingerprint(m);path.write_text(json.dumps(m))
+    checked=library_index.index_status(out);assert not checked['ready'] and 'metadata differs' in checked['reason']
+    sidecar=out/'references.json';snapshot=json.loads(sidecar.read_text())
+    snapshot['records'][0]['features'][0]['qualifiers']['library_licenses']=['different terms'];sidecar.write_text(json.dumps(snapshot))
+    m['metadata_revision']=library.metadata_revision(snapshot)
+    m['files']['references.json']={'sha256':hashlib.sha256(sidecar.read_bytes()).hexdigest(),'bytes':sidecar.stat().st_size}
+    m['index_fingerprint']=library_index._fingerprint(m);path.write_text(json.dumps(m))
+    assert 'description metadata differs' in library_index.index_status(out)['reason']
+    description=out/'descriptions.csv'
+    with description.open('w',newline='') as stream:
+        writer=csv.DictWriter(stream,fieldnames=['sseqid','name','type','blurb']);writer.writeheader()
+        for e in m['entries']:writer.writerow(library_index._description_row(e,m['reference_revision']))
+    m['files']['descriptions.csv']={'sha256':hashlib.sha256(description.read_bytes()).hexdigest(),'bytes':description.stat().st_size}
+    m['index_fingerprint']=library_index._fingerprint(m);path.write_text(json.dumps(m))
+    checked=library_index.index_status(out,check_current=True,path=db)
+    assert checked['ready'] and checked['reference_metadata']=='verified' and checked['freshness']=='stale'
+    assert checked['reference_revision']==checked['current_reference_revision'] and checked['metadata_revision']!=checked['current_metadata_revision']
+
+
+def test_schema_four_identity_contract_still_verifies_without_structured_metadata_claim(tmp_path,monkeypatch):
+    db=seeded(tmp_path);fake_builder(monkeypatch);out=tmp_path/'index';library_index.build_index(out,db)
+    path=out/'manifest.json';m=json.loads(path.read_text());m['schema_version']=4;m.pop('metadata_policy');m.pop('metadata_revision')
+    records=read_bytes((out/'references.gb').read_bytes(),'references.gb')
+    for entry,c in zip(m['entries'],records):entry['part_sha256_raw']=c.features[0].qualifiers['library_part_sha256'][0]
+    m['index_fingerprint']=library_index._fingerprint(m);path.write_text(json.dumps(m))
+    checked=library_index.index_status(out)
+    assert checked['ready'] and checked['part_identity']=='verified' and checked['reference_metadata']=='not_verified'
