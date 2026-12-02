@@ -110,6 +110,26 @@ This standalone index is intended for evaluation. Deposited labels can be incomp
 
 Imported annotations may themselves be wrong. Exact matches and pLannotate calls produce sequence-based assignments. User edits are manual decisions. None is an experimentally validated function, expression result, or binding measurement merely because a figure displays it.
 
+## Structured local-library exact matching
+
+The local-library annotation route now passes validated structured reference
+records directly to the exact matcher. It preserves exact source URLs, aliases,
+terms and canonical part IDs without reparsing a GenBank export. The result
+records both the eligible-reference revision and the exact metadata revision/
+policy. Feature sources use `exact-reference:local-library-…json`; this describes
+the structured reference identity, not a pLannotate run or validated function.
+Each new hit also records its own reference/metadata revisions. A later rerun
+retains existing hits and their original provenance; construct-level revisions
+describe the most recently used reference snapshot, not every existing feature.
+
+Sequence matching, strand handling, circular joins and duplicate handling retain
+the existing exact-match rules. Imported annotations remain intact, each added
+hit owns its qualifier data, and reference/input records are not modified.
+Project JSON and native PowerPoint notes retain exact metadata. GenBank exports
+can still wrap long qualifiers; they are not a lossless machine-provenance store.
+Reimported exact matches remain derived reference evidence, not independent
+source observations. The user-supplied reference-file route stays available.
+
 ## Preserve structured source metadata in private indexes
 
 New schema-5 bundles include `references.json`, built directly from one read-only

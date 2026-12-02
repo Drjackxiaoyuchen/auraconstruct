@@ -183,3 +183,71 @@ def test_saved_glyph_override_cannot_override_inconsistent_feature_type(tmp_path
     ingest(to_genbank(c),'edited.gb',source_url='https://example.org/source',license_notice='test',path=db)
     raw,_=reference_genbank(db);f=read_bytes(raw,'reference.gb')[0].features[0]
     assert f.type=='misc_feature' and f.role=='generic' and f.qualifiers['library_role_issue']==['true']
+
+
+@pytest.mark.parametrize('strand',[1,-1])
+def test_structured_library_matches_keep_exact_metadata_on_circular_seams_and_imports(tmp_path,strand):
+    from copy import deepcopy
+    from auraconstruct import library
+    db=tmp_path/'library.db';ref=fixture();url='https://example.org/'+('exact-provenance-'*18)
+    terms='Local β terms.  Preserve two  spaces.'
+    ingest(to_genbank(ref),'ref.gb',source_url=url,license_notice=terms,path=db)
+    sequence=ref.sequence if strand==1 else str(Seq(ref.sequence).reverse_complement())
+    target=Construct('target','target',sequence[8:]+'GGGG'+sequence[:8],'circular',[
+        Feature('imported','Imported annotation','misc_feature','generic',[[12,16]],0,qualifiers={'note':['original']})
+    ],'input.gb','genbank');before=deepcopy(target.to_dict());counts=stats(db)
+    result=annotate_library(target,db);f=result.features[1]
+    assert target.to_dict()==before and result.features[0].__dict__==target.features[0].__dict__ and stats(db)==counts
+    assert f.strand==strand and f.segments==([[16,24],[0,12]] if strand==1 else [[0,12],[16,24]])
+    assert f.qualifiers['library_source_urls']==[url] and f.qualifiers['library_licenses']==[terms]
+    assert len(f.qualifiers['library_part_sha256'][0])==64 and f.source.endswith('.json')
+    _,revision,snapshot=library.reference_export(db)
+    assert result.provenance['local_library_revision']==revision
+    assert result.provenance['local_library_metadata_revision']==library.metadata_revision(snapshot)
+    assert f.qualifiers['library_meta_rev']==[library.metadata_revision(snapshot)]
+    assert f.qualifiers['library_ref_revision']==[revision]
+    assert 'annotation_runs' not in result.provenance
+
+
+def test_in_memory_matching_does_not_share_mutable_qualifiers_between_hits_or_references():
+    from copy import deepcopy
+    from auraconstruct.annotate import exact_annotate_records
+    ref=fixture();ref.features[0].qualifiers={'aliases':['original']};before=deepcopy(ref.to_dict())
+    target=Construct('t','t',ref.sequence+'CCCC'+ref.sequence,'linear',[],'t.fa','fasta')
+    result=exact_annotate_records(target,[ref],'reference.json');assert len(result.features)==2
+    result.features[0].qualifiers['aliases'].append('user edit')
+    assert result.features[1].qualifiers['aliases']==['original'] and ref.to_dict()==before and not target.features
+
+
+def test_library_api_and_pptx_keep_structured_provenance_without_laundering_evidence(tmp_path,monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from xml.etree import ElementTree as ET
+    from auraconstruct.server import create_app
+    from auraconstruct.sequence_io import from_dict
+    db=tmp_path/'library.db';ref=fixture();url='https://example.org/'+('long-url-'*22);terms='Terms β.  Exact spaces.'
+    ingest(to_genbank(ref),'ref.gb',source_url=url,license_notice=terms,path=db)
+    monkeypatch.setenv('AURACONSTRUCT_LIBRARY',str(db));client=create_app().test_client();headers={'X-AuraConstruct':'1'}
+    target=Construct('t','t',ref.sequence,'linear',[],'t.fa','fasta')
+    response=client.post('/api/annotate',json={'engine':'library','record':target.to_dict()},headers=headers)
+    assert response.status_code==200;record=response.get_json()['record'];f=record['features'][0]
+    assert f['qualifiers']['library_source_urls']==[url] and f['qualifiers']['library_licenses']==[terms]
+    exported=client.post('/api/export/pptx',json={'record':record},headers=headers);assert exported.status_code==200
+    with ZipFile(BytesIO(exported.data)) as z:
+        notes=''.join(ET.fromstring(z.read('ppt/notesSlides/notesSlide1.xml')).itertext())
+        assert url in notes and terms in notes and record['provenance']['local_library_metadata_revision'] in notes
+    derived=tmp_path/'derived.db';ingest(to_genbank(from_dict(record)),'derived.gb',source_url='https://example.org/derived',license_notice='test',path=derived)
+    assert stats(derived)['matchable_parts']==0
+    with sqlite3.connect(derived) as con:assert con.execute('SELECT evidence FROM observations').fetchone()[0]=='reference-match'
+
+
+def test_rerun_retains_existing_hit_revision_when_reference_context_changes(tmp_path):
+    db=tmp_path/'library.db';ref=fixture();raw=to_genbank(ref)
+    ingest(raw,'ref.gb',source_url='https://example.org/first',license_notice='first terms',path=db)
+    target=Construct('t','t',ref.sequence,'linear',[],'t.fa','fasta');first=annotate_library(target,db)
+    old=first.features[0].qualifiers['library_meta_rev']
+    ingest(raw,'ref.gb',source_url='https://example.org/second',license_notice='second terms',path=db)
+    second=annotate_library(first,db)
+    assert len(second.features)==1 and second.features[0].qualifiers==first.features[0].qualifiers
+    assert second.features[0].qualifiers['library_meta_rev']==old
+    assert second.provenance['local_library_metadata_revision']!=old[0]

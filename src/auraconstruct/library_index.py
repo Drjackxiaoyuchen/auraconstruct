@@ -22,7 +22,7 @@ CONTEXT_ROLES=frozenset(('generic','region','engineered_region'))
 SEARCH_TYPE_POLICY='explicit-regulatory-role-v1'
 REGULATORY_TYPES={'promoter':'promoter','terminator':'terminator','rbs':'RBS','operator':'operator','polya':'polyA_signal'}
 PART_IDENTITY_POLICY='canonical-sequence-sha256-v1'
-METADATA_POLICY='structured-reference-json-v1'
+METADATA_POLICY=library.REFERENCE_METADATA_POLICY
 
 
 def _metadata_fields(c):

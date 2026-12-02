@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from copy import deepcopy
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ from .model import Construct, Feature, infer_role
 from .sequence_io import read_bytes, to_genbank, from_dict
 
 REFERENCE_POLICY='source-semantics-v2'
+REFERENCE_METADATA_POLICY='structured-reference-json-v1'
 
 
 def data_dir():
@@ -206,8 +208,15 @@ def reference_genbank(path=None):
 
 
 def annotate_library(construct,path=None):
-    from .annotate import exact_annotate
-    raw,revision=reference_genbank(path)
-    result=exact_annotate(construct,raw,f'local-library-{revision[:12]}.gb')
-    result.provenance={**result.provenance,'local_library_revision':revision,'local_library_policy':REFERENCE_POLICY}
+    from .annotate import exact_annotate_records
+    _,revision,snapshot=reference_export(path)
+    metadata=metadata_revision(snapshot)
+    references=[from_dict(deepcopy(c)) for c in snapshot['records']]
+    for reference in references:
+        reference.features[0].qualifiers.update(library_ref_revision=[revision],
+            library_meta_rev=[metadata],library_meta_policy=[REFERENCE_METADATA_POLICY])
+    result=exact_annotate_records(construct,references,f'local-library-{revision[:12]}.json')
+    result.provenance={**result.provenance,'local_library_revision':revision,'local_library_policy':REFERENCE_POLICY,
+                       'local_library_metadata_revision':metadata,
+                       'local_library_metadata_policy':REFERENCE_METADATA_POLICY}
     return result

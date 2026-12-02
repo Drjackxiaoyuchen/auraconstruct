@@ -16,8 +16,12 @@ from .sequence_io import read_bytes
 
 def exact_annotate(construct, reference_bytes: bytes, reference_name: str):
     """Exact DNA matches only. A library is user supplied, never a hidden catalog."""
+    return exact_annotate_records(construct,read_bytes(reference_bytes,reference_name),reference_name)
+
+
+def exact_annotate_records(construct,refs,reference_name):
+    """Match validated in-memory references without a lossy text-format roundtrip."""
     c = deepcopy(construct)
-    refs = read_bytes(reference_bytes, reference_name)
     n = c.length
     target = c.sequence + (c.sequence if c.topology == "circular" else "")
     existing = {(tuple(map(tuple, f.segments)), f.strand, f.label) for f in c.features}
@@ -46,7 +50,7 @@ def exact_annotate(construct, reference_bytes: bytes, reference_name: str):
                         role, role_source = (reference_role,reference_role_source) if reference_role else infer_role(kind, q, label)
                         f = Feature(f"exact-{len(c.features) + 1}", label, kind, role, segments, strand,
                                     source=f"exact-reference:{Path(reference_name).name}", role_source=role_source,
-                                    qualifiers={**q, "note": [*q.get('note',[]), "Exact sequence match to user reference; function unverified."]})
+                                    qualifiers={**deepcopy(q), "note": [*q.get('note',[]), "Exact sequence match to user reference; function unverified."]})
                         c.features.append(f)
                         existing.add(key)
                     if len(c.features) > 5000:
