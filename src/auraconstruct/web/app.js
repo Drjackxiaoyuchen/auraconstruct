@@ -29,12 +29,15 @@ function optionsFor(record){return {record,options:state.options};}
 function showAnnotationSummary(summary){
   const panel=$('annotationSummary');
   if(!summary||typeof summary!=='object'){panel.hidden=true;return;}
-  const run=summary.last_run;panel.hidden=false;
-  panel.classList.toggle('changed',run?.query_status==='changed');
-  $('appliedMode').hidden=!run;$('appliedMode').textContent=run?.mode_label||'';
-  $('runDetails').textContent=run?[run.engine_version||'Engine version not recorded',`Database ${run.database_version||'not recorded'}`,run.time_utc||'Time not recorded',run.features_added===null?null:`${run.features_added} predictions added by this run`].filter(Boolean).join(' / '):'No pLannotate run history is recorded. Feature annotations may still be present in the imported file.';
-  $('queryStatus').textContent=run?.query_message||'';
-  $('historyNote').textContent=run?`${summary.note} The search selector controls the next run.`:'Importing a file does not establish how its existing annotations were produced.';
+  const run=summary.last_run,library=summary.local_library;panel.hidden=false;
+  panel.classList.toggle('changed',run?.query_status==='changed'||library?.query_status==='changed');
+  $('appliedMode').hidden=!run&&!library;$('appliedMode').textContent=run?.mode_label||(library?'Local reference matching':'');
+  const details=[];
+  if(run)details.push(['pLannotate',run.engine_version||'Engine version not recorded',`Database ${run.database_version||'not recorded'}`,run.time_utc||'Time not recorded',run.features_added===null?null:`${run.features_added} predictions added by this run`].filter(Boolean).join(' / '));
+  if(library)details.push(['Local library',library.recorded_query?(library.time_utc||'Time not recorded'):'Saved reference context; query not recorded',library.features_added===null?null:`${library.features_added} matches added by the latest library search`].filter(Boolean).join(' / '));
+  $('runDetails').textContent=details.join(' · ')||'No annotation search history is recorded. Feature annotations may still be present in the imported file.';
+  $('queryStatus').textContent=[run?`pLannotate: ${run.query_message}`:null,library?`Local library: ${library.query_message}`:null].filter(Boolean).join(' ');
+  $('historyNote').textContent=[run?`${summary.note} The search selector controls the next run.`:null,library?.note].filter(Boolean).join(' ')||'Importing a file does not establish how its existing annotations were produced.';
 }
 function selectRecord(index){
   reviewVersion++;

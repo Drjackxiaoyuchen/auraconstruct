@@ -118,6 +118,12 @@ terms and canonical part IDs without reparsing a GenBank export. The result
 records both the eligible-reference revision and the exact metadata revision/
 policy. Feature sources use `exact-reference:local-library-…json`; this describes
 the structured reference identity, not a pLannotate run or validated function.
+The studio summary and PowerPoint notes describe the latest local-library search
+separately from any pLannotate history. New searches save their actual query DNA
+hash/topology, time, number of added matches (including zero) and reference
+revisions in `local_library_last_run`. Render checks recompute query identity;
+legacy reference revisions without a saved query are reported as incomplete.
+The summary does not check the current library or prove retained feature validity.
 Each new hit also records its own reference/metadata revisions. A later rerun
 retains existing hits and their original provenance; construct-level revisions
 describe the most recently used reference snapshot, not every existing feature.

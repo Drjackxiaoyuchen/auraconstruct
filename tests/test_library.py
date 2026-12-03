@@ -1,4 +1,5 @@
 import sqlite3
+import hashlib
 import pytest
 from Bio.Seq import Seq
 
@@ -251,3 +252,6 @@ def test_rerun_retains_existing_hit_revision_when_reference_context_changes(tmp_
     assert len(second.features)==1 and second.features[0].qualifiers==first.features[0].qualifiers
     assert second.features[0].qualifiers['library_meta_rev']==old
     assert second.provenance['local_library_metadata_revision']!=old[0]
+    run=second.provenance['local_library_last_run']
+    assert run['features_added']==0 and run['metadata_revision']==second.provenance['local_library_metadata_revision']
+    assert run['sequence_sha256']==hashlib.sha256(second.sequence.encode()).hexdigest() and run['topology']==target.topology

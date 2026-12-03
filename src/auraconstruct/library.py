@@ -218,5 +218,11 @@ def annotate_library(construct,path=None):
     result=exact_annotate_records(construct,references,f'local-library-{revision[:12]}.json')
     result.provenance={**result.provenance,'local_library_revision':revision,'local_library_policy':REFERENCE_POLICY,
                        'local_library_metadata_revision':metadata,
-                       'local_library_metadata_policy':REFERENCE_METADATA_POLICY}
+                       'local_library_metadata_policy':REFERENCE_METADATA_POLICY,
+                       'local_library_last_run':{'engine':'local-library-exact',
+                           'sequence_sha256':_hash(construct.sequence),'topology':construct.topology,
+                           'time_utc':datetime.now(timezone.utc).isoformat(),
+                           'features_added':len(result.features)-len(construct.features),
+                           'reference_revision':revision,'metadata_revision':metadata,
+                           'metadata_policy':REFERENCE_METADATA_POLICY}}
     return result

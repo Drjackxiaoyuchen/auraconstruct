@@ -78,3 +78,48 @@ def test_powerpoint_notes_keep_applied_mode_and_query_mismatch_with_raw_provenan
         text=' '.join(e.text or '' for e in notes.findall(f'.//{{{A}}}t'))
         assert 'Include overlapping features' in text and 'differs from the recorded query' in text
         assert 'Construct provenance' in text and 'does not verify biological function' in text
+
+
+def library_context(c):
+    c.provenance['local_library_revision']='a'*64
+    c.provenance['local_library_metadata_revision']='b'*64
+    c.provenance['local_library_last_run']={'engine':'local-library-exact',
+        'sequence_sha256':hashlib.sha256(c.sequence.encode()).hexdigest(),'topology':c.topology,
+        'reference_revision':'a'*64,'metadata_revision':'b'*64,
+        'metadata_policy':'structured-reference-json-v1','features_added':0}
+    return c
+
+
+def test_mixed_search_summary_keeps_zero_added_matches_separate_from_plannotate():
+    c=library_context(construct());before=deepcopy(c.to_dict());s=annotation_summary(c)
+    assert s['last_run']['features_added']==1 and s['recorded_runs']==1
+    assert s['local_library']['features_added']==0 and s['local_library']['query_status']=='match'
+    assert s['local_library']['reference_revision']=='a'*64 and c.to_dict()==before
+
+
+@pytest.mark.parametrize('change',['DNA','topology'])
+def test_library_query_changes_are_recomputed_independently_of_saved_root_hash(change):
+    c=library_context(construct());c.provenance.pop('annotation_runs')
+    if change=='DNA':c.sequence='T'+c.sequence[1:]
+    else:c.topology='linear'
+    summary=annotation_summary(c)
+    assert summary['last_run'] is None and summary['local_library']['query_status']=='changed'
+    response=create_app().test_client().post('/api/render',json={'record':c.to_dict()},headers={'X-AuraConstruct':'1'})
+    assert response.status_code==200 and response.get_json()['annotation_summary']['local_library']['query_status']=='changed'
+    assert 'local-library exact sequence search' in response.get_json()['pages'][0]
+
+
+@pytest.mark.parametrize('run',[None,'invalid',{}, {'engine':'Other tool'}])
+def test_legacy_library_revision_does_not_invent_a_saved_query(run):
+    c=construct();c.provenance['local_library_revision']='a'*64;c.provenance['local_library_last_run']=run
+    s=annotation_summary(c)['local_library']
+    assert s['query_status']=='incomplete' and s['features_added'] is None and not s['recorded_query']
+
+
+def test_library_only_notes_include_context_and_query_change_without_plannotate_claim():
+    c=library_context(construct());c.provenance.pop('annotation_runs');c.topology='linear'
+    with ZipFile(io.BytesIO(to_pptx(build_pages(c)))) as z:
+        notes=' '.join(ET.fromstring(z.read('ppt/notesSlides/notesSlide1.xml')).itertext())
+    assert 'Latest local-library context:' in notes and 'differs from the recorded query' in notes
+    assert 'Added matches: 0' in notes and 'a'*64 in notes and 'b'*64 in notes
+    assert 'Last recorded pLannotate run' not in notes
