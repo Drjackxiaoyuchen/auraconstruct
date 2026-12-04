@@ -6,14 +6,39 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
 from pathlib import Path
 from time import monotonic
 
 from .annotate import plannotate
-from .model import Construct
+from .model import Construct, ROLES, infer_role
 from .pptx import to_pptx
 from .scene import build_pages, to_svg
 from .sequence_io import read_bytes, to_genbank
+
+COMPARISON_ROLES=('promoter','rbs','terminator','operator','polya_signal','polya_site')
+
+
+def _semantic_roles(feature):
+    """Recompute explicit semantics, ignoring saved display roles and label hints."""
+    roles=set()
+    poly_types={'polyA_signal':'polya_signal','polyA_site':'polya_site'}
+    role,reason=infer_role(feature.type,{},'')
+    if feature.type in poly_types:roles.add(poly_types[feature.type])
+    elif reason=='feature-type' and role!='generic':roles.add(role)
+    def values(key):
+        items=feature.qualifiers.get(key,[])
+        return [items] if isinstance(items,str) else [v for v in items if isinstance(v,str)] if isinstance(items,list) else []
+    for value in values('regulatory_class'):
+        role,reason=infer_role('regulatory',{'regulatory_class':[value]},'')
+        if value.lower()=='polya_signal_sequence':roles.add('polya_signal')
+        elif reason=='regulatory-class':roles.add(role)
+    terms=set(re.findall(r'(?<![A-Za-z0-9_])SO:\d{7}(?![A-Za-z0-9_])',
+                         ' '.join(v for key in ('SO','SO_terms','db_xref') for v in values(key))))
+    so_roles={term:role for role,term in ROLES.items() if term}
+    so_roles.update({'SO:0000551':'polya_signal','SO:0000553':'polya_site'})
+    roles.update(so_roles[term] for term in terms if term in so_roles)
+    return roles
 
 
 def _intervals(feature):
@@ -25,29 +50,40 @@ def _intervals(feature):
     return merged
 
 
-def _features(construct,kind):
+def _features(construct,kind,role=None):
     rows=[]
     for index,f in enumerate(construct.features):
-        if f.type!=kind:continue
-        reason=('fuzzy boundaries' if f.fuzzy else
+        semantics=_semantic_roles(f) if role else set()
+        if role:
+            display='polya' if role.startswith('polya_') else role
+            if role not in semantics and (semantics or f.role!=display):continue
+        elif f.type!=kind:continue
+        reason=('role not established by source semantics' if role and role not in semantics else
+                'conflicting source semantics' if role and len(semantics)>1 else
+                'fuzzy boundaries' if f.fuzzy else
                 'unknown or mixed strand' if f.strand not in (-1,1) or
                 any(s!=f.strand for s in f.segment_strands) else None)
         rows.append({'index':index,'id':f.id,'label':f.label,'segments':deepcopy(f.segments),
                      'strand':f.strand,'excluded_reason':reason,'intervals':_intervals(f)})
+        if role:rows[-1].update(type=f.type,display_role=f.role,semantic_roles=sorted(semantics))
     return rows
 
 
-def _check_options(feature_type,minimum_overlap):
+def _check_options(feature_type,minimum_overlap,feature_role=None):
     if not 0<minimum_overlap<=1:raise ValueError('Minimum reciprocal overlap must be greater than 0 and at most 1.')
-    if not feature_type:raise ValueError('Choose a GenBank feature type to compare.')
+    if feature_role is not None:
+        if feature_role not in COMPARISON_ROLES:raise ValueError('Unknown comparison role: '+str(feature_role))
+        if feature_type is not None:raise ValueError('Choose either a feature type or a regulatory role, not both.')
+    elif feature_type is not None and not feature_type:raise ValueError('Choose a GenBank feature type to compare.')
 
 
-def compare_annotations(reference,predicted,feature_type='CDS',minimum_overlap=.9):
-    """Compare same-type, known-strand interval coverage, without claiming accuracy."""
+def compare_annotations(reference,predicted,feature_type=None,minimum_overlap=.9,*,feature_role=None):
+    """Compare explicit type/role and known-strand coverage, without claiming accuracy."""
     if reference.sequence!=predicted.sequence or reference.topology!=predicted.topology:
         raise ValueError('Comparison requires identical DNA and topology; no rotation or realignment is performed.')
-    _check_options(feature_type,minimum_overlap)
-    refs=_features(reference,feature_type);preds=_features(predicted,feature_type)
+    _check_options(feature_type,minimum_overlap,feature_role)
+    if feature_type is None and feature_role is None:feature_type='CDS'
+    refs=_features(reference,feature_type,feature_role);preds=_features(predicted,feature_type,feature_role)
     eligible_refs=[f for f in refs if not f['excluded_reason']]
     eligible_preds=[f for f in preds if not f['excluded_reason']]
     if len(eligible_refs)*len(eligible_preds)>1_000_000:
@@ -65,10 +101,12 @@ def compare_annotations(reference,predicted,feature_type='CDS',minimum_overlap=.
     rc=Counter(p['reference_index'] for p in pairs);pc=Counter(p['prediction_index'] for p in pairs)
     # Do not silently assign duplicate/overlapping annotations to a single best-looking pair.
     unique=[p for p in pairs if rc[p['reference_index']]==pc[p['prediction_index']]==1]
-    return {'feature_type':feature_type,'minimum_reciprocal_overlap':minimum_overlap,
+    return {'feature_type':None if feature_role else feature_type,'feature_role':feature_role,
+            'selection_basis':'explicit-source-semantics-v1' if feature_role else 'exact-feature-type',
+            'minimum_reciprocal_overlap':minimum_overlap,
             'assessment_available':bool(eligible_refs),
             'assessment_note':('Coordinate candidates require review; this is not an accuracy estimate.' if eligible_refs else
-                               'No eligible reference features of this GenBank type; coordinate agreement cannot be assessed.'),
+                               'No eligible reference features for this selection; coordinate agreement cannot be assessed.'),
             'coordinate_system':'0-based half-open; original ordered segments retained',
             'reference_features':refs,'prediction_features':preds,'coordinate_candidates':pairs,
             'unambiguous_pairs':unique,
@@ -82,10 +120,11 @@ def compare_annotations(reference,predicted,feature_type='CDS',minimum_overlap=.
                        'ambiguous_prediction_indices':sorted(i for i,n in pc.items() if n>1)},
             'interpretation':'Coordinate agreement only. Names are not matching criteria. Counts are features, not genes or verified functions. '
                              'Deposited annotations may be incomplete or wrong; unmatched predictions are not established false positives. '
-                             'Fuzzy/unknown/mixed-strand features are excluded from agreement counts. Duplicates and ambiguous overlaps remain explicit.'}
+                             'Fuzzy/unknown/mixed-strand features are excluded from agreement counts. Duplicates and ambiguous overlaps remain explicit. '
+                             'Role selection uses explicit feature types, regulatory_class or exact SO terms; label/display-only roles and semantic conflicts are excluded.'}
 
 
-def validate_annotation(input_path,output_dir,*,topology=None,feature_type='CDS',minimum_overlap=.9,annotation_mode='default'):
+def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,minimum_overlap=.9,annotation_mode='default',feature_role=None):
     """Run pLannotate on DNA alone; retain the original for comparison only afterwards."""
     input_path=Path(input_path);output_dir=Path(output_dir)
     raw=input_path.read_bytes();records=read_bytes(raw,input_path.name)
@@ -94,7 +133,7 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type='CDS'
     if topology:reference.topology=topology
     if reference.topology not in ('linear','circular'):raise ValueError('Set linear or circular topology before validation.')
     # Validate comparison options before starting a potentially long search.
-    _check_options(feature_type,minimum_overlap)
+    _check_options(feature_type,minimum_overlap,feature_role)
     if annotation_mode not in ('default','detailed'):raise ValueError('Unknown annotation mode: '+str(annotation_mode))
     output_dir.mkdir(parents=True,exist_ok=False)
     query=Construct(reference.id,reference.name,reference.sequence,reference.topology,[],input_path.name,'fasta')
@@ -111,7 +150,7 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type='CDS'
         (output_dir/'source-input.bin').write_bytes(raw)
         (output_dir/'query.fa').write_text('>query\n'+query.sequence+'\n')
         predicted=plannotate(query,mode=annotation_mode)
-        comparison=compare_annotations(reference,predicted,feature_type,minimum_overlap)
+        comparison=compare_annotations(reference,predicted,feature_type,minimum_overlap,feature_role=feature_role)
         pages=build_pages(predicted,layout='singleline',palette='aureka',coordinates=True,detail='detailed')
         if len(pages)!=1:raise ValueError('Single-line validation export did not produce exactly one figure page.')
         (output_dir/'predicted.gb').write_bytes(to_genbank(predicted))

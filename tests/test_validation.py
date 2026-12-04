@@ -132,3 +132,91 @@ def test_export_rejects_annotation_mode_without_an_annotation_request(tmp_path,m
     with pytest.raises(SystemExit) as exc:main()
     assert exc.value.code==2 and 'requires --annotate plannotate' in capsys.readouterr().err
     assert not (tmp_path/'figure.pptx').exists()
+
+
+@pytest.mark.parametrize('role,kind,reg_class,term',[
+    ('promoter','promoter','promoter','SO:0000167'),
+    ('rbs','RBS','ribosome_binding_site','SO:0000139'),
+    ('terminator','terminator','terminator','SO:0000141'),
+    ('operator','operator','operator','SO:0000057'),
+    ('polya_signal','polyA_signal','polyA_signal_sequence','SO:0000551'),
+    ('polya_site','polyA_site',None,'SO:0000553')])
+def test_explicit_role_comparison_crosses_feature_types_without_changing_source_data(role,kind,reg_class,term):
+    source=Feature('s','Unrelated label','regulatory' if reg_class else 'misc_feature','generic',[[100,200]],-1,
+                   qualifiers={'regulatory_class':[reg_class]} if reg_class else {'db_xref':[term]})
+    prediction=Feature('p','Different label',kind,'generic',[[100,200]],-1)
+    a=construct([source]);b=construct([prediction]);before=deepcopy((a.to_dict(),b.to_dict()))
+    assert compare_annotations(a,b)['summary']['reference_total']==0
+    report=compare_annotations(a,b,feature_role=role)
+    assert report['feature_type'] is None and report['feature_role']==role
+    assert report['selection_basis']=='explicit-source-semantics-v1'
+    assert report['summary']['exact_unambiguous_pairs']==1
+    assert report['reference_features'][0]['semantic_roles']==[role]
+    assert (a.to_dict(),b.to_dict())==before
+
+
+def test_role_comparison_excludes_display_guesses_conflicts_and_partial_so_identifiers():
+    hinted=Feature('h','promoter','misc_feature','promoter',[[10,30]],1,role_source='label-heuristic')
+    partial=deepcopy(hinted);partial.id='partial';partial.qualifiers={'db_xref':['SO:00001670']}
+    conflict=deepcopy(hinted);conflict.id='conflict';conflict.type='RBS';conflict.qualifiers={'SO':['SO:0000167']}
+    exact=deepcopy(hinted);exact.id='explicit';exact.role='generic';exact.qualifiers={'SO_terms':['SO:0000167']}
+    report=compare_annotations(construct([hinted,partial,conflict,exact]),construct([
+        Feature('p','prediction','promoter','promoter',[[10,30]],1)]),feature_role='promoter')
+    assert report['summary']['reference_total']==4 and report['summary']['reference_eligible']==1
+    assert [f['excluded_reason'] for f in report['reference_features'][:3]]==[
+        'role not established by source semantics','role not established by source semantics','conflicting source semantics']
+    assert report['summary']['exact_unambiguous_pairs']==1
+
+
+def test_polya_signal_and_cleavage_site_are_not_compared_as_equivalent_roles():
+    signal=Feature('s','signal','regulatory','polya',[[20,30]],1,qualifiers={'regulatory_class':['polyA_signal_sequence']})
+    site=Feature('p','site','polyA_site','polya',[[20,30]],1)
+    report=compare_annotations(construct([signal]),construct([site]),feature_role='polya_signal')
+    assert report['summary']['reference_eligible']==1 and report['summary']['prediction_total']==0
+    assert not report['coordinate_candidates']
+
+
+def test_api_rejects_combining_an_explicit_type_with_a_role():
+    a=construct([])
+    with pytest.raises(ValueError,match='either a feature type or a regulatory role'):
+        compare_annotations(a,a,feature_type='CDS',feature_role='promoter')
+    assert compare_annotations(a,a)['feature_type']=='CDS'
+
+
+def test_role_comparison_preserves_join_order_and_excludes_uncertain_geometry():
+    f=Feature('s','source','regulatory','terminator',[[900,1000],[0,30]],-1,qualifiers={'regulatory_class':['terminator']})
+    p=deepcopy(f);p.type='terminator';p.id='p'
+    uncertain=deepcopy(f);uncertain.id='fuzzy';uncertain.fuzzy=True
+    unknown=deepcopy(f);unknown.id='unknown';unknown.strand=0
+    report=compare_annotations(construct([f,uncertain,unknown]),construct([p]),feature_role='terminator')
+    assert report['summary']['reference_total']==3 and report['summary']['reference_eligible']==1
+    assert report['reference_features'][0]['segments']==[[900,1000],[0,30]]
+    assert report['coordinate_candidates'][0]['intersection_bp']==130
+
+
+def test_validation_role_selection_withholds_all_annotations_before_search(tmp_path,monkeypatch):
+    f=Feature('s','source','regulatory','promoter',[[50,90]],1,qualifiers={'regulatory_class':['promoter']})
+    path=tmp_path/'source.gb';path.write_bytes(to_genbank(construct([f])))
+    def fake(query,*,mode):
+        assert not query.features and not query.provenance
+        query.features=[Feature('p','prediction','promoter','promoter',[[50,90]],1)];return query
+    monkeypatch.setattr('auraconstruct.validation.plannotate',fake)
+    report=validate_annotation(path,tmp_path/'role-run',feature_role='promoter')
+    assert report['engine_input_features']==0 and report['comparison']['summary']['exact_unambiguous_pairs']==1
+    with pytest.raises(ValueError,match='Unknown comparison role'):
+        validate_annotation(path,tmp_path/'invalid',feature_role='unknown')
+    assert not (tmp_path/'invalid').exists()
+
+
+def test_validation_cli_role_selection_is_mutually_exclusive_with_type(tmp_path,monkeypatch,capsys):
+    from auraconstruct.cli import main
+    def fake(*a,**kwargs):
+        assert kwargs['feature_role']=='rbs'
+        return {'status':'completed','predictions':0,'comparison':{'feature_role':'rbs','feature_type':None,
+            'assessment_available':False,'assessment_note':'No source features','summary':{}}}
+    monkeypatch.setattr('auraconstruct.validation.validate_annotation',fake)
+    argv=['auraconstruct','validate-annotation','source.gb','-o',str(tmp_path/'run'),'--feature-role','rbs']
+    monkeypatch.setattr('sys.argv',argv);main();assert json.loads(capsys.readouterr().out)['feature_role']=='rbs'
+    monkeypatch.setattr('sys.argv',[*argv,'--feature-type','CDS'])
+    with pytest.raises(SystemExit) as exc:main()
+    assert exc.value.code==2

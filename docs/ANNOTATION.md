@@ -245,3 +245,32 @@ does not change the sequence, annotations or illustration visibility.
 
 PowerPoint notes retain the visible features' raw qualifiers alongside their source
 and coordinates. The construct remains a single line with native editable glyphs.
+
+
+## Review regulatory coordinates across feature types
+
+`auraconstruct validate-annotation source.gb -o NEW_PRIVATE_DIR --feature-role promoter`
+compares explicit promoter semantics in both `promoter` features and INSDC
+`regulatory` features with `/regulatory_class="promoter"`. Other selections are
+`rbs`, `terminator`, `operator`, `polya_signal` and `polya_site`. Use either
+`--feature-role` or `--feature-type`; the default remains exact `CDS` type.
+
+The role comparison recomputes semantics from original feature types,
+`regulatory_class` and exact SO identifiers in `SO`, `SO_terms` or `db_xref`.
+Label guesses and saved display-role overrides cannot establish eligibility.
+Relevant label/display-only features and conflicting explicit semantics remain
+listed with exclusion reasons. Fuzzy, unknown/mixed-strand features remain
+excluded from coordinate agreement. Source and prediction denominators,
+ambiguous overlaps, unmatched features and original ordered segments stay
+separate. This selects annotations for review; it does not run motif prediction,
+change glyphs, validate function or improve engine database coverage.
+
+Polyadenylation signals (SO:0000551) and cleavage sites (SO:0000553) are distinct
+comparison selections, even though the existing illustration role groups them.
+No coordinates are rotated or realigned. For another selection on an existing
+private result, call `compare_annotations` with `feature_role=` to avoid rerunning
+the external search. The CLI still withholds all source features before searching.
+
+Primary semantics: [INSDC feature table](https://www.insdc.org/submitting-standards/feature-table/),
+[polyA signal](https://www.sequenceontology.org/browser/current_release/term/SO:0000551/),
+[polyA site](https://www.sequenceontology.org/browser/current_release/term/SO:0000553/).

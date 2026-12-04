@@ -23,7 +23,10 @@ def main():
     validation.add_argument('input',type=Path)
     validation.add_argument('-o','--output',type=Path,required=True,help='New private output directory; existing directories are not overwritten')
     validation.add_argument('--topology',choices=['linear','circular'])
-    validation.add_argument('--feature-type',default='CDS')
+    from .validation import COMPARISON_ROLES
+    selection=validation.add_mutually_exclusive_group()
+    selection.add_argument('--feature-type',help='Exact GenBank feature type; default CDS')
+    selection.add_argument('--feature-role',choices=COMPARISON_ROLES,help='Compare explicit regulatory semantics across GenBank feature types; excludes label-only roles')
     validation.add_argument('--minimum-overlap',type=float,default=.9)
     validation.add_argument('--annotation-mode',choices=['default','detailed'],default='default')
     export=sub.add_parser("export",help="Export one or more sequence files")
@@ -58,10 +61,14 @@ def main():
         from .validation import validate_annotation
         try:
             report=validate_annotation(args.input,args.output,topology=args.topology,
-                                       feature_type=args.feature_type,minimum_overlap=args.minimum_overlap,annotation_mode=args.annotation_mode)
+                                       feature_type=args.feature_type,
+                                       minimum_overlap=args.minimum_overlap,annotation_mode=args.annotation_mode,
+                                       feature_role=args.feature_role)
         except (OSError,ValueError) as exc:parser.exit(2,f'Error: {exc}\n')
         print(json.dumps({'status':report['status'],'report':str(args.output/'report.json'),
                           'predictions':report['predictions'],'assessment_available':report['comparison']['assessment_available'],
+                          'feature_type':report['comparison'].get('feature_type'),
+                          'feature_role':report['comparison'].get('feature_role'),
                           'assessment_note':report['comparison']['assessment_note'],'comparison':report['comparison']['summary']},indent=2))
         return
     if args.command=='doctor':
