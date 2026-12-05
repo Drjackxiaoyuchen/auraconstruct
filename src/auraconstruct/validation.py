@@ -14,7 +14,7 @@ from .annotate import plannotate
 from .model import Construct, ROLES, infer_role
 from .pptx import to_pptx
 from .scene import build_pages, to_svg
-from .sequence_io import read_bytes, to_genbank
+from .sequence_io import read_bytes, to_genbank, from_dict
 
 COMPARISON_ROLES=('promoter','rbs','terminator','operator','polya_signal','polya_site')
 
@@ -122,6 +122,51 @@ def compare_annotations(reference,predicted,feature_type=None,minimum_overlap=.9
                              'Deposited annotations may be incomplete or wrong; unmatched predictions are not established false positives. '
                              'Fuzzy/unknown/mixed-strand features are excluded from agreement counts. Duplicates and ambiguous overlaps remain explicit. '
                              'Role selection uses explicit feature types, regulatory_class or exact SO terms; label/display-only roles and semantic conflicts are excluded.'}
+
+
+def _review_input(path):
+    path=Path(path);raw=path.read_bytes()
+    if path.suffix.lower()=='.json':
+        data=json.loads(raw)
+        if isinstance(data,dict) and 'records' in data:
+            records=data['records']
+            if not isinstance(records,list) or len(records)!=1:
+                raise ValueError('Review requires exactly one sequence record per input file.')
+            data=records[0]
+        return raw,from_dict(data)
+    records=read_bytes(raw,path.name)
+    if len(records)!=1:raise ValueError('Review requires exactly one sequence record per input file.')
+    return raw,records[0]
+
+
+def review_annotation(input_path,predicted_path,output_dir,*,minimum_overlap=.9):
+    """Audit supplied saved results across all selections, without executing an engine."""
+    _check_options(None,minimum_overlap)
+    raw,reference=_review_input(input_path);predicted_raw,predicted=_review_input(predicted_path)
+    comparisons={'CDS':compare_annotations(reference,predicted,minimum_overlap=minimum_overlap)}
+    comparisons.update({role:compare_annotations(reference,predicted,minimum_overlap=minimum_overlap,feature_role=role)
+                        for role in COMPARISON_ROLES})
+    # Reject incompatible inputs before creating output; never replace an earlier review.
+    output_dir=Path(output_dir);output_dir.mkdir(parents=True,exist_ok=False)
+    report={'schema_version':1,'status':'running','review_kind':'saved-result-coordinate-review',
+            'engine_executed':False,'reviewed_utc':datetime.now(timezone.utc).isoformat(),
+            'source_input':{'name':Path(input_path).name,'sha256':hashlib.sha256(raw).hexdigest(),'features':len(reference.features)},
+            'prediction_input':{'name':Path(predicted_path).name,'sha256':hashlib.sha256(predicted_raw).hexdigest(),'features':len(predicted.features)},
+            'sequence_sha256':hashlib.sha256(reference.sequence.encode()).hexdigest(),
+            'length':reference.length,'topology':reference.topology,
+            'saved_prediction_provenance':deepcopy(predicted.provenance),'comparisons':comparisons,
+            'note':'Review of supplied files only. Saved provenance is an unverified source claim; no annotation engine was executed. '
+                   'Coordinate candidates do not verify function or establish annotation accuracy.'}
+    report_path=output_dir/'report.json'
+    try:
+        (output_dir/'source-input.bin').write_bytes(raw)
+        (output_dir/'prediction-input.bin').write_bytes(predicted_raw)
+        report.update(status='completed',artifact_sha256={'source-input.bin':hashlib.sha256(raw).hexdigest(),
+                                                        'prediction-input.bin':hashlib.sha256(predicted_raw).hexdigest()})
+    except OSError as exc:
+        report.update(status='failed',error=str(exc),error_type=type(exc).__name__);raise
+    finally:report_path.write_text(json.dumps(report,indent=2))
+    return report
 
 
 def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,minimum_overlap=.9,annotation_mode='default',feature_role=None):

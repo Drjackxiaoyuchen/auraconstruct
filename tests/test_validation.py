@@ -9,7 +9,7 @@ import pytest
 from auraconstruct.model import Construct,Feature
 from auraconstruct.pptx import P
 from auraconstruct.sequence_io import to_genbank,read_bytes
-from auraconstruct.validation import compare_annotations,validate_annotation
+from auraconstruct.validation import compare_annotations,validate_annotation,review_annotation
 
 
 def construct(features,topology='circular'):
@@ -220,3 +220,51 @@ def test_validation_cli_role_selection_is_mutually_exclusive_with_type(tmp_path,
     monkeypatch.setattr('sys.argv',[*argv,'--feature-type','CDS'])
     with pytest.raises(SystemExit) as exc:main()
     assert exc.value.code==2
+
+
+@pytest.mark.parametrize('format',['construct-json','project-json','genbank'])
+def test_saved_result_review_does_not_run_engine_and_retains_raw_inputs(tmp_path,monkeypatch,format):
+    source=construct([feature('source',10,40),
+        Feature('s-promoter','source','regulatory','promoter',[[70,90]],1,qualifiers={'regulatory_class':['promoter']})])
+    predicted=construct([feature('prediction',10,40),Feature('p-promoter','different','promoter','promoter',[[70,90]],1)])
+    predicted.provenance={'annotation_runs':[{'engine':'pLannotate','version':'saved claim only'}]}
+    raw=to_genbank(source);source_path=tmp_path/'source.gb';source_path.write_bytes(raw)
+    payload=({'records':[predicted.to_dict()]} if format=='project-json' else predicted.to_dict())
+    saved=to_genbank(predicted) if format=='genbank' else json.dumps(payload).encode()
+    predicted_path=tmp_path/('saved.gb' if format=='genbank' else 'saved.json');predicted_path.write_bytes(saved)
+    def unexpected(*a,**k):raise AssertionError('A saved-result review must not execute annotation.')
+    monkeypatch.setattr('auraconstruct.validation.plannotate',unexpected)
+    output=tmp_path/'review';report=review_annotation(source_path,predicted_path,output)
+    assert report['status']=='completed' and report['review_kind']=='saved-result-coordinate-review' and report['engine_executed'] is False
+    assert set(report['comparisons'])=={'CDS','promoter','rbs','terminator','operator','polya_signal','polya_site'}
+    assert report['comparisons']['CDS']['summary']['exact_unambiguous_pairs']==1
+    assert report['comparisons']['promoter']['summary']['exact_unambiguous_pairs']==1
+    assert not report['comparisons']['rbs']['assessment_available']
+    assert (output/'source-input.bin').read_bytes()==source_path.read_bytes()==raw
+    assert (output/'prediction-input.bin').read_bytes()==predicted_path.read_bytes()==saved
+    for name,digest in report['artifact_sha256'].items():assert hashlib.sha256((output/name).read_bytes()).hexdigest()==digest
+    if format!='genbank':assert report['saved_prediction_provenance']==predicted.provenance
+    before=(output/'report.json').read_bytes()
+    with pytest.raises(FileExistsError):review_annotation(source_path,predicted_path,output)
+    assert (output/'report.json').read_bytes()==before
+
+
+@pytest.mark.parametrize('change',['DNA','topology','multiple-records'])
+def test_saved_review_rejects_incompatible_results_before_creating_output(tmp_path,change):
+    a=construct([feature('source',10,40)]);b=deepcopy(a)
+    if change=='DNA':b.sequence='T'+b.sequence[1:]
+    elif change=='topology':b.topology='linear'
+    source=tmp_path/'source.gb';source.write_bytes(to_genbank(a));pred=tmp_path/'saved.json'
+    pred.write_text(json.dumps({'records':[b.to_dict(),b.to_dict()]} if change=='multiple-records' else b.to_dict()))
+    with pytest.raises(ValueError):review_annotation(source,pred,tmp_path/'invalid')
+    assert not (tmp_path/'invalid').exists()
+
+
+def test_review_cli_reads_saved_files_without_annotation_and_reports_separate_denominators(tmp_path,monkeypatch,capsys):
+    from auraconstruct.cli import main
+    source=tmp_path/'source.gb';source.write_bytes(to_genbank(construct([feature('source',10,40)])))
+    pred=tmp_path/'saved.json';pred.write_text(json.dumps(construct([]).to_dict()))
+    monkeypatch.setattr('sys.argv',['auraconstruct','review-annotation',str(source),str(pred),'-o',str(tmp_path/'review')])
+    main();out=json.loads(capsys.readouterr().out)
+    assert out['engine_executed'] is False and out['comparisons']['CDS']['reference_eligible']==1
+    assert out['comparisons']['CDS']['prediction_eligible']==0 and out['comparisons']['CDS']['reference_with_candidates']==0

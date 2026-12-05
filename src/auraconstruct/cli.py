@@ -29,6 +29,11 @@ def main():
     selection.add_argument('--feature-role',choices=COMPARISON_ROLES,help='Compare explicit regulatory semantics across GenBank feature types; excludes label-only roles')
     validation.add_argument('--minimum-overlap',type=float,default=.9)
     validation.add_argument('--annotation-mode',choices=['default','detailed'],default='default')
+    review=sub.add_parser('review-annotation',help='Compare a saved result with source annotations; does not run an annotation engine')
+    review.add_argument('input',type=Path,help='Original source sequence with reference annotations')
+    review.add_argument('predicted',type=Path,help='Saved result: sequence file, construct JSON or single-record project JSON')
+    review.add_argument('-o','--output',type=Path,required=True,help='New private review directory; existing directories are not overwritten')
+    review.add_argument('--minimum-overlap',type=float,default=.9)
     export=sub.add_parser("export",help="Export one or more sequence files")
     export.add_argument("inputs",nargs="+",type=Path)
     export.add_argument("-o","--output",type=Path,required=True)
@@ -57,6 +62,15 @@ def main():
     check_index.add_argument('--check-current-library',action='store_true',help='Compare the snapshot with the current eligible library export; does not rebuild or activate it')
     check_index.add_argument('--db',type=Path,help='Library to compare when --check-current-library is requested')
     args=parser.parse_args()
+    if args.command=='review-annotation':
+        from .validation import review_annotation
+        try:report=review_annotation(args.input,args.predicted,args.output,minimum_overlap=args.minimum_overlap)
+        except (OSError,ValueError) as exc:parser.exit(2,f'Error: {exc}\n')
+        print(json.dumps({'status':report['status'],'review_kind':report['review_kind'],'engine_executed':False,
+                          'report':str(args.output/'report.json'),
+                          'comparisons':{key:{'assessment_available':value['assessment_available'],**value['summary']}
+                                         for key,value in report['comparisons'].items()}},indent=2))
+        return
     if args.command=='validate-annotation':
         from .validation import validate_annotation
         try:

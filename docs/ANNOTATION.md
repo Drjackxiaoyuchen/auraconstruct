@@ -274,3 +274,22 @@ the external search. The CLI still withholds all source features before searchin
 Primary semantics: [INSDC feature table](https://www.insdc.org/submitting-standards/feature-table/),
 [polyA signal](https://www.sequenceontology.org/browser/current_release/term/SO:0000551/),
 [polyA site](https://www.sequenceontology.org/browser/current_release/term/SO:0000553/).
+
+
+## Review a saved result without another search
+
+`auraconstruct review-annotation SOURCE.gb SAVED_RESULT.json -o NEW_PRIVATE_REVIEW_DIR`
+compares CDS plus all six regulatory selections in one report. Both inputs may
+be a supported sequence file, a construct JSON or a single-record project JSON.
+The command does not run pLannotate, query a database, ingest predictions into the
+library or redraw/export a figure. It rejects changed DNA/topology and multiple
+records; existing review directories are never overwritten.
+
+The private directory retains the two original input byte streams, SHA-256
+checksums, source/prediction feature counts and full separate comparisons in
+`report.json`. Recorded prediction provenance is retained as a saved claim,
+not independently verified engine execution. Missing source annotations leave
+assessment unavailable, rather than treating predictions as established truth.
+Use `validate-annotation` for a new annotation-withheld external-engine run.
+This review command is useful when checking another feature class or comparing
+existing default/detailed results without rerunning expensive searches.
