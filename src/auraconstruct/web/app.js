@@ -109,7 +109,7 @@ function updateTable(){
   $('featureTable').replaceChildren(...rows);
 }
 async function reviewFeature(id){
-  const version=++reviewVersion,record=current(),snapshot=JSON.stringify(record);
+  const version=++reviewVersion,record=current();let snapshot=JSON.stringify(record);
   const res=await api('/api/feature-review',{record,feature_id:id}),data=await res.json();
   if(version!==reviewVersion)return;
   if(current()!==record||JSON.stringify(record)!==snapshot)throw Error('The construct changed. Open the feature review again.');
@@ -119,8 +119,26 @@ async function reviewFeature(id){
   $('reviewNote').textContent=data.note;
   $('reviewQualifiers').textContent=JSON.stringify(data.qualifiers,null,2);
   $('reviewOverlapCount').textContent=`Overlapping annotations (${data.overlaps.length})`;
-  $('reviewOverlaps').replaceChildren(...data.overlaps.map(o=>{const li=document.createElement('li');li.textContent=`${o.relation}: ${o.label} / ${o.type} / ${o.shared_bp} shared bp / ${o.source}${o.visible?'':' / hidden in figure'}`;return li;}));
-  $('reviewDialog').showModal();
+  function visibilityButton(feature){
+    const button=document.createElement('button');button.type='button';button.className='review-button';button.dataset.featureId=feature.id;
+    button.textContent=feature.visible?'Hide from figure':'Show in figure';
+    button.setAttribute('aria-label',`${feature.visible?'Hide':'Show'} ${feature.label} ${feature.visible?'from':'in'} figure`);
+    button.addEventListener('click',guarded(()=>{
+      if(version!==reviewVersion||current()!==record||JSON.stringify(record)!==snapshot)throw Error('The construct changed. Open the feature review again.');
+      const target=record.features.find(f=>f.id===feature.id);if(!target)throw Error('The selected feature is no longer present.');
+      target.visible=!feature.visible;feature.visible=target.visible;
+      snapshot=JSON.stringify(record);renderVisibility();updateTable();scheduleRender();
+    }));return button;
+  }
+  function renderVisibility(){
+    $('reviewVisibility').replaceChildren(visibilityButton(data));
+    $('reviewOverlaps').replaceChildren(...data.overlaps.map(o=>{
+      const li=document.createElement('li');li.className='review-overlap';const text=document.createElement('span');
+      text.textContent=`${o.relation}: ${o.label} / ${o.type} / ${o.shared_bp} shared bp / ${o.source}${o.visible?'':' / hidden in figure'}`;
+      li.append(text,visibilityButton(o));return li;
+    }));
+  }
+  renderVisibility();if(!$('reviewDialog').open)$('reviewDialog').showModal();
 }
 $('closeReview').addEventListener('click',()=>{reviewVersion++;$('reviewDialog').close();});
 function updateVisibilityCount(){

@@ -33,6 +33,7 @@ def feature_review(construct,feature_id):
               'Fragment not reported by this flag; completeness unverified' if normalized and all(v=='false' for v in normalized) else
               'Fragment status not recorded' if raw is None else 'Fragment flag unrecognized or conflicting')
     return {'id':feature.id,'label':feature.label,'type':feature.type,'source':feature.source,
+            'visible':feature.visible,
             'role':feature.role,'role_source':feature.role_source,'fragment_status':fragment,
             'qualifiers':deepcopy(feature.qualifiers),'overlaps':overlaps,
             'note':'Overlaps compare occupied sequence intervals on either strand, including hidden features. '

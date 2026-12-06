@@ -163,5 +163,8 @@ td:nth-child(7){min-width:210px}td:nth-child(7) input{min-width:190px}
 .review-heading h2{margin:0;color:#4200ac}
 #reviewDialog h3{font-size:13px;margin:22px 0 10px}
 #reviewDialog li{font-size:12px;line-height:1.7;margin-bottom:8px}
+.review-overlap{display:flex;align-items:flex-start;gap:14px;justify-content:space-between}
+.review-overlap span{flex:1;min-width:0}
+.review-overlap .review-button{flex-shrink:0;margin-top:0}
 #reviewDialog pre{font-size:11px;line-height:1.6;white-space:pre-wrap;background:#f8f6fc;padding:14px;border-radius:4px}
 #reviewFragment{font-size:12px;color:#4200ac}

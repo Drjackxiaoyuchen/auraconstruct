@@ -293,3 +293,19 @@ assessment unavailable, rather than treating predictions as established truth.
 Use `validate-annotation` for a new annotation-withheld external-engine run.
 This review command is useful when checking another feature class or comparing
 existing default/detailed results without rerunning expensive searches.
+
+
+## Choose visible annotations from the evidence dialog
+
+The studio evidence dialog has **Hide from figure / Show in figure** controls
+for the selected feature and every overlapping annotation, including currently
+hidden overlaps. These are manual illustration choices; no annotation is ranked
+as biologically correct or automatically removed. Stale dialog actions are
+rejected if the construct changes.
+
+Visibility updates the canvas, shown-feature count and native SVG/PowerPoint
+exports. All sequence, coordinates, qualifiers and source evidence stay in the
+current record. Saved project JSON retains visibility choices and all features;
+GenBank retains all annotations but does not persist illustration visibility.
+PowerPoint glyphs and feature notes include the visible selection. Use a Show
+control or the table's select-all checkbox to restore features.

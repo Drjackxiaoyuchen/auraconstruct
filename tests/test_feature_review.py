@@ -73,3 +73,27 @@ def test_pptx_notes_retain_qualifier_evidence_without_changing_glyph_geometry():
         text=''.join(notes.itertext())
         assert '"identity": ["74.3"]' in text and '"fragment": ["True"]' in text
         assert '<source & engine>' in text and 'original units' in text
+
+
+def test_hidden_review_features_remain_in_projects_genbank_and_overlap_evidence():
+    from dataclasses import asdict
+    from xml.etree import ElementTree as ET
+    from auraconstruct.sequence_io import from_dict,to_genbank,read_bytes
+    c=construct()
+    # Use known strands for the GenBank roundtrip; project JSON retains unknown strands too.
+    for f in c.features:
+        if f.strand==0:f.strand=1
+    original=deepcopy(c.to_dict());c.features[0].visible=False
+    response=create_app().test_client().post('/api/feature-review',json={'record':c.to_dict(),'feature_id':'joined'},headers={'X-AuraConstruct':'1'})
+    assert response.status_code==200 and response.get_json()['visible'] is False
+    assert response.get_json()['qualifiers']==original['features'][0]['qualifiers']
+    overlaps=feature_review(c,'same')['overlaps'];assert next(o for o in overlaps if o['id']=='joined')['visible'] is False
+    restored=from_dict(c.to_dict());assert len(restored.features)==len(c.features) and not restored.features[0].visible
+    genbank=read_bytes(to_genbank(c),'hidden.gb')[0]
+    assert len(genbank.features)==len(c.features)
+    assert [(f.label,f.segments,f.strand) for f in genbank.features]==[(f.label,f.segments,f.strand) for f in c.features]
+    with ZipFile(BytesIO(to_pptx(build_pages(c)))) as z:
+        groups=ET.fromstring(z.read('ppt/slides/slide1.xml')).findall('.//{http://schemas.openxmlformats.org/presentationml/2006/main}grpSp')
+        assert len(groups)==sum(f.visible for f in c.features)
+    for index,f in enumerate(c.features):
+        data=asdict(f);data['visible']=original['features'][index]['visible'];assert data==original['features'][index]
