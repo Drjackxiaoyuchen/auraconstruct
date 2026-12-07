@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import gzip
 import io
+import base64
+import hashlib
+import json
 from pathlib import Path
 import warnings
 
@@ -16,6 +19,26 @@ from .model import Construct, Feature, ROLES, infer_role, validate
 FORMATS = {".gb": "genbank", ".gbk": "genbank", ".genbank": "genbank",
            ".dna": "snapgene", ".fa": "fasta", ".fas": "fasta", ".fasta": "fasta",
            ".fna": "fasta", ".embl": "embl", ".txt": "raw", ".seq": "raw"}
+
+UNKNOWN_STRANDS='ac_unknown_strands'
+
+
+def _restore_unknown_strands(qualifiers,parts,dna_hash,strand,strands):
+    """Restore only uncertainty, bound to the actual DNA and ordered native location."""
+    raw=qualifiers[UNKNOWN_STRANDS]
+    if len(raw)!=1:raise ValueError('Expected one strand metadata value.')
+    payload=json.loads(base64.b64decode(''.join(raw[0].split()),validate=True))
+    keys={'v','dna','locations','unknown','feature_unknown'}
+    if not isinstance(payload,dict) or set(payload)!=keys or type(payload['v']) is not int or payload['v']!=1:
+        raise ValueError('Unknown strand metadata schema.')
+    native=[[str(p.start),str(p.end),str(p.strand or 0)] for p in parts]
+    flags=payload['unknown']
+    if (payload['dna']!=dna_hash or payload['locations']!=native or
+        not isinstance(flags,list) or len(flags)!=len(parts) or any(type(x) is not bool for x in flags) or
+        type(payload['feature_unknown']) is not bool or not (any(flags) or payload['feature_unknown']) or
+        any(flag and s!=1 for flag,s in zip(flags,strands))):
+        raise ValueError('Invalid or stale strand metadata.')
+    return (0 if payload['feature_unknown'] else strand),[0 if flag else s for flag,s in zip(flags,strands)]
 
 
 def read_bytes(data: bytes, filename: str, fmt: str | None = None) -> list[Construct]:
@@ -55,6 +78,7 @@ def read_bytes(data: bytes, filename: str, fmt: str | None = None) -> list[Const
 
 def from_record(record, filename, fmt, parse_warnings=None, index=0):
     fs, notices = [], list(parse_warnings or [])
+    dna_hash=hashlib.sha256(str(record.seq).upper().encode()).hexdigest()
     for i, f in enumerate(record.features):
         if f.type == "source":
             continue
@@ -69,14 +93,19 @@ def from_record(record, filename, fmt, parse_warnings=None, index=0):
         if q.get("auraconstruct_role", [None])[0] in ROLES:
             role, role_source = q["auraconstruct_role"][0], "saved-project"
         parts = list(f.location.parts)
+        strand=f.location.strand or 0;strands=[p.strand or 0 for p in parts]
+        if UNKNOWN_STRANDS in q:
+            try:strand,strands=_restore_unknown_strands(q,parts,dna_hash,strand,strands)
+            except (ValueError,TypeError,KeyError,RecursionError):
+                notices.append(f'Ignored {UNKNOWN_STRANDS} on feature {i+1}: invalid or stale metadata; retained parsed location strands.')
         fuzzy = any(not isinstance(p.start, ExactPosition) or not isinstance(p.end, ExactPosition)
                     for p in parts)
         fs.append(Feature(f"f{i + 1}", label[:240], f.type, role,
                           [[int(p.start), int(p.end)] for p in parts],
-                          f.location.strand or 0, qualifiers=q, role_source=role_source, fuzzy=fuzzy,
+                          strand, qualifiers=q, role_source=role_source, fuzzy=fuzzy,
                           source=q.get("auraconstruct_source", ["imported"])[0],
                           module=q.get("auraconstruct_module", [""])[0],
-                          segment_strands=[p.strand or 0 for p in parts],
+                          segment_strands=strands,
                           caption=q.get("ac_caption", [""])[0],
                           caption_source=q.get("ac_caption_source", ["user-caption"])[0]))
     if not fs:
@@ -107,11 +136,19 @@ def to_genbank(c: Construct) -> bytes:
     r.annotations = {"molecule_type": "DNA"}
     if c.topology != "unknown":
         r.annotations["topology"] = c.topology
+    dna_hash=hashlib.sha256(c.sequence.encode()).hexdigest()
     for f in c.features:
         strands = f.segment_strands or [f.strand]*len(f.segments)
         locations = [SimpleLocation(a, b, strand=s or None) for (a,b),s in zip(f.segments,strands)]
         loc = locations[0] if len(locations) == 1 else CompoundLocation(locations)
         q = dict(f.qualifiers)
+        # Application transport metadata is regenerated; stale copied markers must not
+        # undo a later explicit known-strand edit. The input model stays unchanged.
+        q.pop(UNKNOWN_STRANDS,None)
+        if f.strand==0 or 0 in strands:
+            payload={'v':1,'dna':dna_hash,'locations':[[str(a),str(b),str(s or 1)] for (a,b),s in zip(f.segments,strands)],
+                     'unknown':[s==0 for s in strands],'feature_unknown':f.strand==0}
+            q[UNKNOWN_STRANDS]=[base64.b64encode(json.dumps(payload,separators=(',',':')).encode()).decode()]
         q.update(label=[f.label], auraconstruct_role=[f.role], auraconstruct_source=[f.source],
                  auraconstruct_module=[f.module], ac_caption=[f.caption],
                  ac_caption_source=[f.caption_source])

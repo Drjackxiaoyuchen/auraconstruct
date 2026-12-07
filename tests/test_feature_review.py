@@ -80,9 +80,6 @@ def test_hidden_review_features_remain_in_projects_genbank_and_overlap_evidence(
     from xml.etree import ElementTree as ET
     from auraconstruct.sequence_io import from_dict,to_genbank,read_bytes
     c=construct()
-    # Use known strands for the GenBank roundtrip; project JSON retains unknown strands too.
-    for f in c.features:
-        if f.strand==0:f.strand=1
     original=deepcopy(c.to_dict());c.features[0].visible=False
     response=create_app().test_client().post('/api/feature-review',json={'record':c.to_dict(),'feature_id':'joined'},headers={'X-AuraConstruct':'1'})
     assert response.status_code==200 and response.get_json()['visible'] is False
