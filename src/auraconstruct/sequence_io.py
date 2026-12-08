@@ -21,6 +21,7 @@ FORMATS = {".gb": "genbank", ".gbk": "genbank", ".genbank": "genbank",
            ".fna": "fasta", ".embl": "embl", ".txt": "raw", ".seq": "raw"}
 
 UNKNOWN_STRANDS='ac_unknown_strands'
+_ASCII_WHITESPACE=str.maketrans('', '', ' \t\r\n\v\f')
 
 
 def _restore_unknown_strands(qualifiers,parts,dna_hash,strand,strands):
@@ -78,6 +79,7 @@ def read_bytes(data: bytes, filename: str, fmt: str | None = None) -> list[Const
 
 def from_record(record, filename, fmt, parse_warnings=None, index=0):
     fs, notices = [], list(parse_warnings or [])
+    repairs=[]
     dna_hash=hashlib.sha256(str(record.seq).upper().encode()).hexdigest()
     for i, f in enumerate(record.features):
         if f.type == "source":
@@ -87,6 +89,15 @@ def from_record(record, filename, fmt, parse_warnings=None, index=0):
             continue
         q = {str(k): [str(vv) for vv in (v if isinstance(v, list) else [v])]
              for k, v in f.qualifiers.items()}
+        # Biopython joins wrapped free-text qualifiers with spaces. Repair only
+        # our single SHA-256 field, retaining the parsed claim for audit.
+        values=q.get('ac_db_fingerprint',[])
+        if fmt=='genbank' and len(values)==1:
+            original=values[0];compact=original.translate(_ASCII_WHITESPACE)
+            if compact!=original and len(compact)==64 and all(ch in '0123456789abcdefABCDEF' for ch in compact):
+                q['ac_db_fingerprint']=[compact]
+                repairs.append({'kind':'genbank-checksum-wrapping-v1','feature_index':i+1,
+                                'qualifier':'ac_db_fingerprint','parsed_value':original,'restored_value':compact})
         label = next((q[k][0] for k in ("label", "gene", "standard_name", "product", "note")
                       if q.get(k)), f.type)
         role, role_source = infer_role(f.type, q, label)
@@ -120,6 +131,9 @@ def from_record(record, filename, fmt, parse_warnings=None, index=0):
     c = Construct(f"record-{index + 1}", name,
                   str(record.seq).upper(), record.annotations.get("topology", "unknown"),
                   fs, Path(filename).name, fmt, notices)
+    if repairs:
+        c.provenance['import_repairs']=repairs
+        notices.append(f'Restored whitespace in {len(repairs)} application database fingerprint qualifiers. Original parsed values are retained in project import-repair provenance; this does not verify the database.')
     description=record.description if record.description not in (".","<unknown description>",name) else ""
     if not description:
         import re
