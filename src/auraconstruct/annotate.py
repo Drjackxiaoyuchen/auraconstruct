@@ -11,25 +11,38 @@ import hashlib
 from Bio.Seq import Seq
 
 from .model import Feature, infer_role, validate
-from .sequence_io import read_bytes
+from .sequence_io import read_bytes, UNKNOWN_STRANDS
+
+EXACT_REFERENCE_POLICY='known-consistent-reference-strands-v1'
 
 
 def exact_annotate(construct, reference_bytes: bytes, reference_name: str):
     """Exact DNA matches only. A library is user supplied, never a hidden catalog."""
-    return exact_annotate_records(construct,read_bytes(reference_bytes,reference_name),reference_name)
+    return exact_annotate_records(construct,read_bytes(reference_bytes,reference_name),reference_name,
+                                  reference_sha256=hashlib.sha256(reference_bytes).hexdigest())
 
 
-def exact_annotate_records(construct,refs,reference_name):
+def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None):
     """Match validated in-memory references without a lossy text-format roundtrip."""
     c = deepcopy(construct)
     n = c.length
     target = c.sequence + (c.sequence if c.topology == "circular" else "")
     existing = {(tuple(map(tuple, f.segments)), f.strand, f.label) for f in c.features}
-    for ref in refs:
+    excluded=[]
+    for record_index,ref in enumerate(refs,1):
         candidates = [(ref.name, ref.sequence, "misc_feature", {}, None, None)] if not ref.features else []
         for f in ref.features:
             # Biopython extraction respects the biological order of join segments.
             strands = f.segment_strands or [f.strand]*len(f.segments)
+            reason=('uncertainty-marker' if UNKNOWN_STRANDS in f.qualifiers else
+                    'unknown-or-mixed-strand' if f.strand not in (-1,1) else
+                    'inconsistent-segment-strands' if any(s!=f.strand for s in strands) else None)
+            if reason:
+                excluded.append({'record_index':record_index,'record_id':ref.id,'record_name':ref.name,
+                    'reference_sequence_sha256':hashlib.sha256(ref.sequence.encode()).hexdigest(),
+                    'feature_id':f.id,'label':f.label,'type':f.type,'segments':deepcopy(f.segments),
+                    'strand':f.strand,'segment_strands':deepcopy(strands),'reason':reason})
+                continue
             seq = "".join(ref.sequence[a:b] if strand != -1 else str(Seq(ref.sequence[a:b]).reverse_complement())
                           for (a, b),strand in zip(f.segments,strands))
             candidates.append((f.label, seq, f.type, f.qualifiers, f.role, f.role_source))
@@ -56,7 +69,16 @@ def exact_annotate_records(construct,refs,reference_name):
                     if len(c.features) > 5000:
                         raise ValueError("Reference produced more than 5,000 features. Use a more specific library.")
                     start = target.find(query, start + 1)
-    c.warnings = [w for w in c.warnings if not w.startswith("No annotations found")]
+    if excluded:
+        reviews=c.provenance.setdefault('reference_exclusion_reviews',[])
+        if not isinstance(reviews,list):raise ValueError('Saved reference exclusion reviews must be a list.')
+        reviews.append({'policy':EXACT_REFERENCE_POLICY,'reference_file':Path(reference_name).name,
+            'reference_sha256':reference_sha256,'query_sequence_sha256':hashlib.sha256(c.sequence.encode()).hexdigest(),
+            'query_topology':c.topology,'time_utc':datetime.now(timezone.utc).isoformat(),
+            'features_added':len(c.features)-len(construct.features),'excluded_features':excluded})
+        c.warnings.append(f'Skipped {len(excluded)} reference features with uncertain or inconsistent strands. Review the reference file; no direction was inferred for these features.')
+    if c.features:c.warnings = [w for w in c.warnings if not w.startswith("No annotations found")]
+    else:c.warnings.append('Reference search added no features. Review the references or try pLannotate.')
     c.warnings.append("Reference annotations are exact sequence matches, not experimentally verified functions.")
     return validate(c)
 
