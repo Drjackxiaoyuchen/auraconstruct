@@ -53,7 +53,7 @@ def read_bytes(data: bytes, filename: str, fmt: str | None = None) -> list[Const
     if not data:
         raise ValueError("The sequence file is empty.")
     fmt = fmt or FORMATS.get(Path(filename).suffix.lower())
-    if data[1:9] == b"SnapGene":
+    if data[:5]==b'\x09\x00\x00\x00\x0e' and data[5:13]==b'SnapGene':
         fmt = "snapgene"
     elif data.lstrip().startswith(b"LOCUS"):
         fmt = "genbank"
@@ -62,24 +62,31 @@ def read_bytes(data: bytes, filename: str, fmt: str | None = None) -> list[Const
     elif data.startswith(b"ID "):
         fmt = "embl"
     fmt = fmt or "raw"
+    native=None
     if fmt == "raw":
         text = "".join(data.decode("utf-8-sig").split()).upper()
         records = [SeqRecord(Seq(text), id=Path(filename).stem, name=Path(filename).stem)]
         parse_warnings = []
     else:
-        handle = io.BytesIO(data) if fmt == "snapgene" else io.StringIO(data.decode("utf-8-sig"))
+        if fmt=='snapgene':
+            from .snapgene import prepare_native,verify_native_tags
+            prepared,native=prepare_native(data)
+            handle=io.BytesIO(prepared)
+        else:handle=io.StringIO(data.decode("utf-8-sig"))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             records = list(SeqIO.parse(handle, fmt))
         parse_warnings = list(dict.fromkeys(str(w.message) for w in caught))
+        if native is not None:verify_native_tags(records,native)
     if not records:
         raise ValueError(f"No sequence records found in {filename}.")
-    return [from_record(r, filename, fmt, parse_warnings, i) for i, r in enumerate(records)]
+    return [from_record(r, filename, fmt, parse_warnings, i,native=native) for i, r in enumerate(records)]
 
 
-def from_record(record, filename, fmt, parse_warnings=None, index=0):
+def from_record(record, filename, fmt, parse_warnings=None, index=0,*,native=None):
     fs, notices = [], list(parse_warnings or [])
     repairs=[]
+    native_unknown=0
     dna_hash=hashlib.sha256(str(record.seq).upper().encode()).hexdigest()
     for i, f in enumerate(record.features):
         if f.type == "source":
@@ -105,7 +112,17 @@ def from_record(record, filename, fmt, parse_warnings=None, index=0):
             role, role_source = q["auraconstruct_role"][0], "saved-project"
         parts = list(f.location.parts)
         strand=f.location.strand or 0;strands=[p.strand or 0 for p in parts]
-        if UNKNOWN_STRANDS in q:
+        if native is not None and native['key'] in q:
+            from .snapgene import NATIVE_QUALIFIER
+            encoded=q.pop(native['key'])[0];value=native['metadata'][encoded]
+            q.setdefault(NATIVE_QUALIFIER,[]).append(encoded)
+            if value['directionality'] not in ('1','2'):
+                strand=0;strands=[0]*len(parts);native_unknown+=1
+            elif strand!=(1 if value['directionality']=='1' else -1) or any(s!=strand for s in strands):
+                raise ValueError('Native SnapGene directionality disagrees with the parsed location.')
+            if UNKNOWN_STRANDS in q:
+                notices.append('Retained GenBank uncertainty metadata as source evidence; native SnapGene directionality controls this import.')
+        elif UNKNOWN_STRANDS in q:
             try:strand,strands=_restore_unknown_strands(q,parts,dna_hash,strand,strands)
             except (ValueError,TypeError,KeyError,RecursionError):
                 notices.append(f'Ignored {UNKNOWN_STRANDS} on feature {i+1}: invalid or stale metadata; retained parsed location strands.')
@@ -134,6 +151,12 @@ def from_record(record, filename, fmt, parse_warnings=None, index=0):
     if repairs:
         c.provenance['import_repairs']=repairs
         notices.append(f'Restored whitespace in {len(repairs)} application database fingerprint qualifiers. Original parsed values are retained in project import-repair provenance; this does not verify the database.')
+    if native is not None:
+        from .snapgene import POLICY
+        c.provenance['snapgene_import']={'policy':POLICY,'raw_sha256':native['raw_sha256'],
+            'features_in_native_packets':len(native['tags']),'unknown_strand_features':native_unknown}
+        if native_unknown:
+            notices.append(f'{native_unknown} native SnapGene features have no supported single direction. Raw directionality is retained; their model strands are unknown.')
     description=record.description if record.description not in (".","<unknown description>",name) else ""
     if not description:
         import re
