@@ -107,6 +107,12 @@ def _compact_glyph(page,f,a,b,y,color,container=False,strand=None):
             # A parent outline encloses its overlapping subregions on this same backbone.
             item.y=y+(item.y-y)*1.5;item.h*=1.5
             item.commands=[(cmd[0],*[v if j%2==0 else y+(v-y)*1.5 for j,v in enumerate(cmd[1:])]) for cmd in item.commands]
+    # Keep uncertainty readable instead of shrinking it with a compact role glyph.
+    items=page.items[start:]
+    edge=max((item.x+item.w for item in items if item.kind=='path'),default=b)
+    for item in items:
+        if item.strand_marker:
+            item.x=edge+4;item.y=y+4;item.w=14;item.h=18;item.size=12
 
 
 def single_line_pages(c,features,palette,title=None):
@@ -172,6 +178,8 @@ def single_line_pages(c,features,palette,title=None):
         p.line(x1,yy-5,x1,yy,PURPLE,1);p.line(x1,yy,x2,yy,PURPLE,1);p.line(x2,yy,x2,yy-5,PURPLE,1)
         p.text(label,x,yy+5,width,14,PURPLE,True,'center')
     _feature_notes(p,features)
+    if any(item.strand_marker for item in p.items):
+        p.notes += '\nA question mark beside an oriented role glyph means its strand is undetermined. The glyph conveys the recorded role; review orientation in context.'
     p.notes += ('\nSingle-line view: exactly one continuous DNA backbone per construct. Glyph centers and CDS spans use the imported sequence coordinates. '
                 'Small symbols have a minimum readable size. Parent feature outlines and overlapping subregions share the same backbone. '
                 'Labels are arranged in tiers above the backbone; long display labels may shorten, with complete labels retained here. '

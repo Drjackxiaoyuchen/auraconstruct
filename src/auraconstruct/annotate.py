@@ -14,6 +14,7 @@ from .model import Feature, infer_role, validate
 from .sequence_io import read_bytes, UNKNOWN_STRANDS
 
 EXACT_REFERENCE_POLICY='known-consistent-reference-strands-v1'
+EXACT_ORIENTATION_POLICY='palindromic-reference-hit-v1'
 
 
 def exact_annotate(construct, reference_bytes: bytes, reference_name: str):
@@ -28,9 +29,9 @@ def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None
     n = c.length
     target = c.sequence + (c.sequence if c.topology == "circular" else "")
     existing = {(tuple(map(tuple, f.segments)), f.strand, f.label) for f in c.features}
-    excluded=[]
+    excluded=[];orientation_hits=[]
     for record_index,ref in enumerate(refs,1):
-        candidates = [(ref.name, ref.sequence, "misc_feature", {}, None, None)] if not ref.features else []
+        candidates = [(ref.name, ref.sequence, "misc_feature", {}, None, None,None)] if not ref.features else []
         for f in ref.features:
             # Biopython extraction respects the biological order of join segments.
             strands = f.segment_strands or [f.strand]*len(f.segments)
@@ -45,12 +46,12 @@ def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None
                 continue
             seq = "".join(ref.sequence[a:b] if strand != -1 else str(Seq(ref.sequence[a:b]).reverse_complement())
                           for (a, b),strand in zip(f.segments,strands))
-            candidates.append((f.label, seq, f.type, f.qualifiers, f.role, f.role_source))
-        for label, seq, kind, q, reference_role, reference_role_source in candidates:
+            candidates.append((f.label, seq, f.type, f.qualifiers, f.role, f.role_source,f.id))
+        for label, seq, kind, q, reference_role, reference_role_source,reference_feature_id in candidates:
             if len(seq) < 12 or len(seq) > n or any(x not in "ACGT" for x in seq):
                 continue
             reverse = str(Seq(seq).reverse_complement())
-            variants = [(1, seq)] if reverse == seq else [(1, seq), (-1, reverse)]
+            variants = [(0, seq)] if reverse == seq else [(1, seq), (-1, reverse)]
             for strand, query in variants:
                 start = target.find(query)
                 while 0 <= start < n:
@@ -63,12 +64,25 @@ def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None
                         role, role_source = (reference_role,reference_role_source) if reference_role else infer_role(kind, q, label)
                         f = Feature(f"exact-{len(c.features) + 1}", label, kind, role, segments, strand,
                                     source=f"exact-reference:{Path(reference_name).name}", role_source=role_source,
-                                    qualifiers={**deepcopy(q), "note": [*q.get('note',[]), "Exact sequence match to user reference; function unverified."]})
+                                    qualifiers={**deepcopy(q), "note": [*q.get('note',[]), "Exact sequence match to user reference; function unverified."]},
+                                    segment_strands=[0]*len(segments) if strand==0 else [])
+                        if strand==0:
+                            f.qualifiers['note'].append('Reference sequence equals its reverse complement; hit orientation is undetermined.')
+                            orientation_hits.append({'feature_id':f.id,'label':label,'segments':deepcopy(segments),
+                                'reference_record_index':record_index,'reference_record_id':ref.id,
+                                'reference_feature_id':reference_feature_id,'reference_part_sha256':hashlib.sha256(seq.encode()).hexdigest()})
                         c.features.append(f)
                         existing.add(key)
                     if len(c.features) > 5000:
                         raise ValueError("Reference produced more than 5,000 features. Use a more specific library.")
                     start = target.find(query, start + 1)
+    if orientation_hits:
+        reviews=c.provenance.setdefault('reference_orientation_reviews',[])
+        if not isinstance(reviews,list):raise ValueError('Saved reference orientation reviews must be a list.')
+        reviews.append({'policy':EXACT_ORIENTATION_POLICY,'reference_file':Path(reference_name).name,
+            'reference_sha256':reference_sha256,'query_sequence_sha256':hashlib.sha256(c.sequence.encode()).hexdigest(),
+            'query_topology':c.topology,'time_utc':datetime.now(timezone.utc).isoformat(),'ambiguous_hits':orientation_hits})
+        c.warnings.append(f'Added {len(orientation_hits)} reference matches with unknown strand: each sequence equals its reverse complement. Review their orientation in context.')
     if excluded:
         reviews=c.provenance.setdefault('reference_exclusion_reviews',[])
         if not isinstance(reviews,list):raise ValueError('Saved reference exclusion reviews must be a list.')

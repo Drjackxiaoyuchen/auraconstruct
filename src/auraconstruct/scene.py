@@ -50,6 +50,7 @@ class Primitive:
     name: str = ""
     group: str = ""
     dashed: bool = False
+    strand_marker: bool = False
 
 
 @dataclass
@@ -146,6 +147,8 @@ def glyph(page, role, x, y, width=90, color=INK, strand=1, group=""):
         page.text("?", x-10, y-16, 20, 23, color, True, "center", group)
     if strand == 0 and role in ("promoter","rbs","cds","terminator","primer","ncrna","recombination"):
         page.text("?", x + half + 3, y-10, 16, 14, MUTED, group=group)
+        page.items[-1].name='Strand undetermined'
+        page.items[-1].strand_marker=True
 
 
 def _header(c, page_number, page_count, layout, selected):
