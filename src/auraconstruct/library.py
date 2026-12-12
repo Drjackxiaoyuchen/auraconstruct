@@ -12,9 +12,9 @@ import sqlite3
 from Bio.Seq import Seq
 
 from .model import Construct, Feature, infer_role
-from .sequence_io import read_bytes, to_genbank, from_dict, UNKNOWN_STRANDS
+from .sequence_io import read_bytes, to_genbank, from_dict, UNKNOWN_STRANDS, FUZZY_BOUNDS
 
-REFERENCE_POLICY='source-semantics-v3'
+REFERENCE_POLICY='source-semantics-v4'
 REFERENCE_METADATA_POLICY='structured-reference-json-v1'
 
 
@@ -46,7 +46,8 @@ def _eligible(observation):
     # Recheck legacy rows too: earlier imports labeled every observation as source evidence.
     q=json.loads(observation['qualifiers'])
     return (observation['evidence']=='source-annotation' and observation['strand'] in (-1,1) and
-            UNKNOWN_STRANDS not in q and _evidence(observation['type'],q)=='source-annotation')
+            UNKNOWN_STRANDS not in q and FUZZY_BOUNDS not in q and
+            _evidence(observation['type'],q)=='source-annotation')
 
 
 def _consensus(group):

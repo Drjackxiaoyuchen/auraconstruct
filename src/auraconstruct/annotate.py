@@ -11,9 +11,9 @@ import hashlib
 from Bio.Seq import Seq
 
 from .model import Feature, infer_role, validate
-from .sequence_io import read_bytes, UNKNOWN_STRANDS
+from .sequence_io import read_bytes, UNKNOWN_STRANDS, FUZZY_BOUNDS
 
-EXACT_REFERENCE_POLICY='known-consistent-reference-strands-v1'
+EXACT_REFERENCE_POLICY='known-consistent-exact-reference-locations-v2'
 EXACT_ORIENTATION_POLICY='palindromic-reference-hit-v1'
 
 
@@ -35,14 +35,16 @@ def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None
         for f in ref.features:
             # Biopython extraction respects the biological order of join segments.
             strands = f.segment_strands or [f.strand]*len(f.segments)
-            reason=('uncertainty-marker' if UNKNOWN_STRANDS in f.qualifiers else
+            reason=('fuzzy-boundaries' if f.fuzzy else
+                    'fuzzy-uncertainty-marker' if FUZZY_BOUNDS in f.qualifiers else
+                    'uncertainty-marker' if UNKNOWN_STRANDS in f.qualifiers else
                     'unknown-or-mixed-strand' if f.strand not in (-1,1) else
                     'inconsistent-segment-strands' if any(s!=f.strand for s in strands) else None)
             if reason:
                 excluded.append({'record_index':record_index,'record_id':ref.id,'record_name':ref.name,
                     'reference_sequence_sha256':hashlib.sha256(ref.sequence.encode()).hexdigest(),
                     'feature_id':f.id,'label':f.label,'type':f.type,'segments':deepcopy(f.segments),
-                    'strand':f.strand,'segment_strands':deepcopy(strands),'reason':reason})
+                    'strand':f.strand,'segment_strands':deepcopy(strands),'fuzzy':f.fuzzy,'reason':reason})
                 continue
             seq = "".join(ref.sequence[a:b] if strand != -1 else str(Seq(ref.sequence[a:b]).reverse_complement())
                           for (a, b),strand in zip(f.segments,strands))
@@ -90,7 +92,7 @@ def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None
             'reference_sha256':reference_sha256,'query_sequence_sha256':hashlib.sha256(c.sequence.encode()).hexdigest(),
             'query_topology':c.topology,'time_utc':datetime.now(timezone.utc).isoformat(),
             'features_added':len(c.features)-len(construct.features),'excluded_features':excluded})
-        c.warnings.append(f'Skipped {len(excluded)} reference features with uncertain or inconsistent strands. Review the reference file; no direction was inferred for these features.')
+        c.warnings.append(f'Skipped {len(excluded)} reference features with uncertain locations or inconsistent strands. Review the reference file; no exact boundary was inferred and no direction was inferred for these features.')
     if c.features:c.warnings = [w for w in c.warnings if not w.startswith("No annotations found")]
     else:c.warnings.append('Reference search added no features. Review the references or try pLannotate.')
     c.warnings.append("Reference annotations are exact sequence matches, not experimentally verified functions.")

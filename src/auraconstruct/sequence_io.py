@@ -21,6 +21,7 @@ FORMATS = {".gb": "genbank", ".gbk": "genbank", ".genbank": "genbank",
            ".fna": "fasta", ".embl": "embl", ".txt": "raw", ".seq": "raw"}
 
 UNKNOWN_STRANDS='ac_unknown_strands'
+FUZZY_BOUNDS='ac_fuzzy_bounds'
 _ASCII_WHITESPACE=str.maketrans('', '', ' \t\r\n\v\f')
 
 
@@ -40,6 +41,20 @@ def _restore_unknown_strands(qualifiers,parts,dna_hash,strand,strands):
         any(flag and s!=1 for flag,s in zip(flags,strands))):
         raise ValueError('Invalid or stale strand metadata.')
     return (0 if payload['feature_unknown'] else strand),[0 if flag else s for flag,s in zip(flags,strands)]
+
+
+def _restore_fuzzy_bounds(qualifiers,parts,dna_hash):
+    """Restore uncertainty only; integer drawing bounds cannot recover endpoint types."""
+    raw=qualifiers[FUZZY_BOUNDS]
+    if len(raw)!=1:raise ValueError('Expected one boundary metadata value.')
+    payload=json.loads(base64.b64decode(''.join(raw[0].split()),validate=True))
+    if (not isinstance(payload,dict) or set(payload)!={'v','dna','locations'} or
+        type(payload['v']) is not int or payload['v']!=1):
+        raise ValueError('Unknown boundary metadata schema.')
+    native=[[str(p.start),str(p.end),str(p.strand or 0)] for p in parts]
+    if payload['dna']!=dna_hash or payload['locations']!=native:
+        raise ValueError('Invalid or stale boundary metadata.')
+    return True
 
 
 def read_bytes(data: bytes, filename: str, fmt: str | None = None) -> list[Construct]:
@@ -128,6 +143,10 @@ def from_record(record, filename, fmt, parse_warnings=None, index=0,*,native=Non
                 notices.append(f'Ignored {UNKNOWN_STRANDS} on feature {i+1}: invalid or stale metadata; retained parsed location strands.')
         fuzzy = any(not isinstance(p.start, ExactPosition) or not isinstance(p.end, ExactPosition)
                     for p in parts)
+        if FUZZY_BOUNDS in q:
+            try:fuzzy=_restore_fuzzy_bounds(q,parts,dna_hash) or fuzzy
+            except (ValueError,TypeError,KeyError,RecursionError):
+                notices.append(f'Ignored {FUZZY_BOUNDS} on feature {i+1}: invalid or stale metadata; retained parsed boundary uncertainty.')
         fs.append(Feature(f"f{i + 1}", label[:240], f.type, role,
                           [[int(p.start), int(p.end)] for p in parts],
                           strand, qualifiers=q, role_source=role_source, fuzzy=fuzzy,
@@ -186,6 +205,11 @@ def to_genbank(c: Construct) -> bytes:
             payload={'v':1,'dna':dna_hash,'locations':[[str(a),str(b),str(s or 1)] for (a,b),s in zip(f.segments,strands)],
                      'unknown':[s==0 for s in strands],'feature_unknown':f.strand==0}
             q[UNKNOWN_STRANDS]=[base64.b64encode(json.dumps(payload,separators=(',',':')).encode()).decode()]
+        # Retain even invalid/stale source markers when fuzzy is false: silently
+        # removing them would make an uncertain reference eligible after export.
+        if f.fuzzy:
+            payload={'v':1,'dna':dna_hash,'locations':[[str(a),str(b),str(s or 1)] for (a,b),s in zip(f.segments,strands)]}
+            q[FUZZY_BOUNDS]=[base64.b64encode(json.dumps(payload,separators=(',',':')).encode()).decode()]
         q.update(label=[f.label], auraconstruct_role=[f.role], auraconstruct_source=[f.source],
                  auraconstruct_module=[f.module], ac_caption=[f.caption],
                  ac_caption_source=[f.caption_source])
