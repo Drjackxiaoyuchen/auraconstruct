@@ -15,6 +15,7 @@ from .sequence_io import read_bytes, UNKNOWN_STRANDS, FUZZY_BOUNDS
 
 EXACT_REFERENCE_POLICY='known-consistent-exact-reference-locations-v2'
 EXACT_ORIENTATION_POLICY='palindromic-reference-hit-v1'
+EXACT_TYPE_POLICY='coincident-reference-feature-types-v1'
 
 
 def exact_annotate(construct, reference_bytes: bytes, reference_name: str):
@@ -28,9 +29,15 @@ def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None
     c = deepcopy(construct)
     n = c.length
     target = c.sequence + (c.sequence if c.topology == "circular" else "")
-    existing = {(tuple(map(tuple, f.segments)), f.strand, f.label) for f in c.features}
-    excluded=[];orientation_hits=[]
+    # A gene and its CDS are separate source assertions, even at the same placement.
+    def placement(f):return (tuple(map(tuple,f.segments)),f.strand,f.label)
+    existing = {(*placement(f),f.type) for f in c.features}
+    used_ids={f.id for f in c.features};next_id=len(c.features)+1
+    placements={}
+    for f in c.features:placements.setdefault(placement(f),[]).append(f)
+    excluded=[];orientation_hits=[];type_groups={};new_matches={}
     for record_index,ref in enumerate(refs,1):
+        ref_hash=hashlib.sha256(ref.sequence.encode()).hexdigest()
         candidates = [(ref.name, ref.sequence, "misc_feature", {}, None, None,None)] if not ref.features else []
         for f in ref.features:
             # Biopython extraction respects the biological order of join segments.
@@ -42,7 +49,7 @@ def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None
                     'inconsistent-segment-strands' if any(s!=f.strand for s in strands) else None)
             if reason:
                 excluded.append({'record_index':record_index,'record_id':ref.id,'record_name':ref.name,
-                    'reference_sequence_sha256':hashlib.sha256(ref.sequence.encode()).hexdigest(),
+                    'reference_sequence_sha256':ref_hash,
                     'feature_id':f.id,'label':f.label,'type':f.type,'segments':deepcopy(f.segments),
                     'strand':f.strand,'segment_strands':deepcopy(strands),'fuzzy':f.fuzzy,'reason':reason})
                 continue
@@ -61,10 +68,13 @@ def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None
                     segments = [[start, end]] if end <= n else [[start, n], [0, end - n]]
                     if strand == -1 and len(segments) > 1:
                         segments.reverse()
-                    key = (tuple(map(tuple, segments)), strand, label)
+                    base_key = (tuple(map(tuple, segments)), strand, label)
+                    key = (*base_key,kind)
                     if key not in existing:
                         role, role_source = (reference_role,reference_role_source) if reference_role else infer_role(kind, q, label)
-                        f = Feature(f"exact-{len(c.features) + 1}", label, kind, role, segments, strand,
+                        while f'exact-{next_id}' in used_ids:next_id+=1
+                        feature_id=f'exact-{next_id}';used_ids.add(feature_id);next_id+=1
+                        f = Feature(feature_id, label, kind, role, segments, strand,
                                     source=f"exact-reference:{Path(reference_name).name}", role_source=role_source,
                                     qualifiers={**deepcopy(q), "note": [*q.get('note',[]), "Exact sequence match to user reference; function unverified."]},
                                     segment_strands=[0]*len(segments) if strand==0 else [])
@@ -75,9 +85,28 @@ def exact_annotate_records(construct,refs,reference_name,*,reference_sha256=None
                                 'reference_feature_id':reference_feature_id,'reference_part_sha256':hashlib.sha256(seq.encode()).hexdigest()})
                         c.features.append(f)
                         existing.add(key)
+                        group=placements.setdefault(base_key,[])
+                        if any(other.type!=kind for other in group):type_groups[base_key]=group
+                        group.append(f)
+                        new_matches[f.id]={'feature_id':f.id,'reference_record_index':record_index,
+                            'reference_record_id':ref.id,'reference_record_name':ref.name,
+                            'reference_sequence_sha256':ref_hash,'reference_feature_id':reference_feature_id,
+                            'reference_part_sha256':hashlib.sha256(seq.encode()).hexdigest()}
                     if len(c.features) > 5000:
                         raise ValueError("Reference produced more than 5,000 features. Use a more specific library.")
                     start = target.find(query, start + 1)
+    if type_groups:
+        reviews=c.provenance.setdefault('reference_type_reviews',[])
+        if not isinstance(reviews,list):raise ValueError('Saved reference type reviews must be a list.')
+        groups=[{'label':label,'segments':[list(s) for s in segments],'strand':strand,
+            'features':[{'feature_id':f.id,'type':f.type,'source':f.source} for f in group],
+            'new_matches':[new_matches[f.id] for f in group if f.id in new_matches]}
+            for (segments,strand,label),group in type_groups.items()]
+        reviews.append({'policy':EXACT_TYPE_POLICY,'reference_file':Path(reference_name).name,
+            'reference_sha256':reference_sha256,'query_sequence_sha256':hashlib.sha256(c.sequence.encode()).hexdigest(),
+            'query_topology':c.topology,'time_utc':datetime.now(timezone.utc).isoformat(),
+            'coincident_type_groups':groups})
+        c.warnings.append(f'Retained distinct feature types at {len(groups)} identical reference-match placements. Review their separate source annotations; coincident coordinates do not establish a biological relationship.')
     if orientation_hits:
         reviews=c.provenance.setdefault('reference_orientation_reviews',[])
         if not isinstance(reviews,list):raise ValueError('Saved reference orientation reviews must be a list.')
