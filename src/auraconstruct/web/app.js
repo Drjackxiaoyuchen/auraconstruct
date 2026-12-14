@@ -116,6 +116,11 @@ async function reviewFeature(id){
   $('reviewTitle').textContent=data.label;
   $('reviewOrigin').textContent=`${data.type} / ${data.source} / glyph: ${data.role} (${data.role_source})`;
   $('reviewFragment').textContent=data.fragment_status;
+  const location=data.location;
+  $('reviewCoordinates').textContent=`Coordinates (${location.coordinate_system}): ${location.segments.map(s=>`${s.start}–${s.end} [${s.strand_label}]`).join('; ')}`;
+  $('reviewStrand').textContent=`Recorded aggregate strand: ${location.strand_label}. ${location.all_strands_known_and_consistent?'All segment strands are known and consistent.':'Segment directions require review; no direction is inferred here.'}`;
+  $('reviewBoundary').textContent=location.boundary_status;
+  $('reviewMetadataNotes').replaceChildren(...location.metadata_notes.map(note=>{const li=document.createElement('li');li.textContent=note;return li;}));
   $('reviewNote').textContent=data.note;
   $('reviewQualifiers').textContent=JSON.stringify(data.qualifiers,null,2);
   $('reviewOverlapCount').textContent=`Overlapping annotations (${data.overlaps.length})`;

@@ -168,3 +168,5 @@ td:nth-child(7){min-width:210px}td:nth-child(7) input{min-width:190px}
 .review-overlap .review-button{flex-shrink:0;margin-top:0}
 #reviewDialog pre{font-size:11px;line-height:1.6;white-space:pre-wrap;background:#f8f6fc;padding:14px;border-radius:4px}
 #reviewFragment{font-size:12px;color:#4200ac}
+.review-location{margin-top:18px;padding:0 14px 8px;background:#f8f6fc;border-left:3px solid #6200ff;border-radius:4px}
+.review-location p{font-size:12px;line-height:1.6}

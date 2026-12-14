@@ -1,5 +1,27 @@
 """Read-only feature evidence and geometric overlaps, without biological inference."""
 from copy import deepcopy
+from .sequence_io import FUZZY_BOUNDS,UNKNOWN_STRANDS
+
+
+def _location(feature):
+    strands=feature.segment_strands or [feature.strand]*len(feature.segments)
+    names={1:'Forward (+1)',-1:'Reverse (-1)',0:'Unknown (0)'}
+    markers=[]
+    if UNKNOWN_STRANDS in feature.qualifiers:
+        markers.append('Strand uncertainty metadata is present. Its presence alone does not validate it; review import warnings and the original source.')
+    if FUZZY_BOUNDS in feature.qualifiers:
+        markers.append('Boundary uncertainty metadata is present. Its presence alone does not validate it; review import warnings and the original source.')
+    boundary=('Uncertain boundaries; integer bounds are used for drawing.' if feature.fuzzy else
+              'Boundary uncertainty metadata requires review.' if FUZZY_BOUNDS in feature.qualifiers else
+              'No boundary uncertainty recorded; boundaries remain unverified.')
+    return {'coordinate_system':'1-based inclusive; segments in recorded order',
+            'model_coordinate_system':'0-based half-open',
+            'model_segments':deepcopy(feature.segments),
+            'segments':[{'start':a+1,'end':b,'strand':s,'strand_label':names[s]}
+                        for (a,b),s in zip(feature.segments,strands)],
+            'strand':feature.strand,'strand_label':names[feature.strand],
+            'all_strands_known_and_consistent':feature.strand in (-1,1) and all(s==feature.strand for s in strands),
+            'fuzzy':feature.fuzzy,'boundary_status':boundary,'metadata_notes':markers}
 
 
 def _intervals(feature):
@@ -35,6 +57,7 @@ def feature_review(construct,feature_id):
     return {'id':feature.id,'label':feature.label,'type':feature.type,'source':feature.source,
             'visible':feature.visible,
             'role':feature.role,'role_source':feature.role_source,'fragment_status':fragment,
+            'location':_location(feature),
             'qualifiers':deepcopy(feature.qualifiers),'overlaps':overlaps,
             'note':'Overlaps compare occupied sequence intervals on either strand, including hidden features. '
                    'They do not establish biological relationships. Qualifier values are source or engine claims; '

@@ -331,3 +331,10 @@ current record. Saved project JSON retains visibility choices and all features;
 GenBank retains all annotations but does not persist illustration visibility.
 PowerPoint glyphs and feature notes include the visible selection. Use a Show
 control or the table's select-all checkbox to restore features.
+
+
+## Location and uncertainty in feature review
+
+From v0.7.23, **Review evidence** shows current coordinates as 1-based inclusive ordered segments, each segment's recorded strand, the recorded aggregate strand, whether all strands are known and consistent, and boundary uncertainty. The read-only API also retains 0-based half-open model segments for unambiguous transport. Joined/origin-crossing segments are not sorted or merged for this display. Unknown/mixed/inconsistent orientations stay explicit; no direction or fuzzy endpoint sign is inferred. These are current annotation values, including user edits, rather than independently validated biology.
+
+An unset fuzzy flag means no uncertainty was recorded, not that the boundaries are verified. Presence of strand/boundary transport metadata, including empty, malformed or stale markers, is disclosed without claiming validity or re-decoding it. Import warnings and raw source evidence remain relevant. Native SnapGene directionality continues to follow the importer policy; raw native qualifiers remain available separately. The panel uses plain text for source labels, coordinates and notes; viewing it changes no DNA, feature, provenance or export geometry. Existing visibility controls still change only figure visibility, while project/GenBank retain annotations. This review display does not rerun pLannotate or change exact-reference eligibility.
