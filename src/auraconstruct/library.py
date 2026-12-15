@@ -16,6 +16,7 @@ from .sequence_io import read_bytes, to_genbank, from_dict, UNKNOWN_STRANDS, FUZ
 
 REFERENCE_POLICY='source-semantics-v4'
 REFERENCE_METADATA_POLICY='structured-reference-json-v1'
+SELECTION_POLICY='exclude-record-sequence-sha256-v1'
 
 
 def data_dir():
@@ -159,16 +160,36 @@ def seed_demos(path=None):
     return dict(ingested_files=len(results),added_records=sum(r['added']['records'] for r in results),total=stats(path))
 
 
-def reference_export(path=None):
+def reference_export(path=None,*,exclude_sequence_sha256=()):
+    if isinstance(exclude_sequence_sha256,(str,bytes)):
+        raise ValueError('Sequence exclusions must be a collection of SHA-256 strings.')
+    try:values=list(exclude_sequence_sha256)
+    except TypeError as exc:raise ValueError('Sequence exclusions must be a collection of SHA-256 strings.') from exc
+    hashes=set()
+    for value in values:
+        if not isinstance(value,str) or len(value)!=64 or any(c not in '0123456789abcdefABCDEF' for c in value):
+            raise ValueError('Each excluded sequence SHA-256 must contain exactly 64 hexadecimal characters.')
+        hashes.add(value.lower())
     path=Path(path or library_path())
     if not path.exists():raise ValueError('The local library is empty. Ingest annotated reference records first.')
-    output=[]
+    output=[];excluded_records=set();selection=None
     with sqlite3.connect(f'{path.resolve().as_uri()}?mode=ro',uri=True) as db:
         db.row_factory=sqlite3.Row
         db.execute('BEGIN') # Keep source records and context queries in one read snapshot.
+        if hashes:
+            rows=[]
+            for row in db.execute('''SELECT r.id,r.sequence,r.sequence_sha256,COUNT(o.id) AS observations
+                FROM records r LEFT JOIN observations o ON o.record_id=r.id GROUP BY r.id'''):
+                if not isinstance(row['sequence'],str) or _hash(row['sequence'])!=row['sequence_sha256']:
+                    raise ValueError('A stored record DNA checksum is inconsistent; sequence exclusions stopped.')
+                if row['sequence_sha256'] in hashes:rows.append(row)
+            excluded_records={row['id'] for row in rows}
+            selection={'policy':SELECTION_POLICY,'excluded_sequence_sha256':sorted(hashes),
+                       'excluded_records':len(rows),'excluded_observations':sum(row['observations'] for row in rows)}
         for part in db.execute("SELECT * FROM parts WHERE length>=12 AND sequence NOT GLOB '*[^ACGT]*' ORDER BY id"):
             obs=[o for o in db.execute('''SELECT o.*,r.source_id FROM observations o JOIN records r ON o.record_id=r.id
-                                          WHERE o.part_id=? AND o.fuzzy=0 ORDER BY o.id''',(part['id'],)) if _eligible(o)]
+                                          WHERE o.part_id=? AND o.fuzzy=0 ORDER BY o.id''',(part['id'],))
+                 if o['record_id'] not in excluded_records and _eligible(o)]
             if not obs:continue
             source_ids={o['source_id'] for o in obs}
             contexts=db.execute('''SELECT DISTINCT c.source_id,c.url,c.license FROM contexts c JOIN records r ON c.source_id=r.source_id
@@ -189,13 +210,17 @@ def reference_export(path=None):
                    'library_role_choice':[choice],'library_role_alts':sorted(roles),'library_type_alts':sorted(types),
                    'library_strand_issue':['true' if len(orientations)>1 else 'false'],
                    'note':['Source feature annotation; identity/function has not been independently validated.']}
+                if selection:
+                    q.update(library_sel_policy=[SELECTION_POLICY],library_excluded_sha=sorted(hashes))
                 f=Feature('part',label,kind,role,[[0,part['length']]],orientation,role_source='library-'+choice,qualifiers=q)
                 name=part['id'][:18]+('p' if orientation==1 else 'm')
                 c=Construct(name,name,part['sequence'],'linear',[f],'local-library','genbank')
                 output.append(c.to_dict())
-    if not output:raise ValueError('The library has no eligible source-annotated, unambiguous, non-fuzzy reference parts of at least 12 bases.')
+    if not output:raise ValueError('The library has no eligible source-annotated, unambiguous, non-fuzzy reference parts of at least 12 bases.'+
+                                   (' No references remain after the requested sequence exclusions.' if selection else ''))
     raw=b''.join(to_genbank(from_dict(c)) for c in output)
     snapshot={'schema_version':1,'reference_policy':REFERENCE_POLICY,'records':output}
+    if selection:snapshot['selection']=selection
     # Exported source URLs/terms can change without adding any observation IDs.
     return raw,_hash(b'auraconstruct-reference-v2\n'+raw),snapshot
 
@@ -204,14 +229,14 @@ def metadata_revision(snapshot):
     return _hash(b'auraconstruct-reference-metadata-v1\n'+json.dumps(snapshot,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode())
 
 
-def reference_genbank(path=None):
-    raw,revision,_=reference_export(path)
+def reference_genbank(path=None,*,exclude_sequence_sha256=()):
+    raw,revision,_=reference_export(path,exclude_sequence_sha256=exclude_sequence_sha256)
     return raw,revision
 
 
-def annotate_library(construct,path=None):
+def annotate_library(construct,path=None,*,exclude_sequence_sha256=()):
     from .annotate import exact_annotate_records
-    _,revision,snapshot=reference_export(path)
+    _,revision,snapshot=reference_export(path,exclude_sequence_sha256=exclude_sequence_sha256)
     metadata=metadata_revision(snapshot)
     references=[from_dict(deepcopy(c)) for c in snapshot['records']]
     for reference in references:
@@ -227,4 +252,12 @@ def annotate_library(construct,path=None):
                            'features_added':len(result.features)-len(construct.features),
                            'reference_revision':revision,'metadata_revision':metadata,
                            'metadata_policy':REFERENCE_METADATA_POLICY}}
+    # This root summary describes the latest search; individual feature metadata
+    # still binds older hits to their own reference snapshot.
+    result.provenance.pop('local_library_selection',None)
+    if 'selection' in snapshot:
+        result.provenance['local_library_selection']=deepcopy(snapshot['selection'])
+        result.provenance['local_library_last_run']['selection']=deepcopy(snapshot['selection'])
+        result.warnings.append('Local-library references excluded records with the requested complete sequence checksums. '
+                               'Rotated, reverse-complemented or related records are not excluded automatically; matches remain unverified reference evidence.')
     return result

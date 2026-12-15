@@ -53,6 +53,7 @@ def main():
     ingest.add_argument('--source-url',required=True);ingest.add_argument('--license',required=True,dest='license_notice')
     ingest.add_argument('--access-note',default='');ingest.add_argument('--db',type=Path)
     ref=libsub.add_parser('export');ref.add_argument('-o','--output',required=True,type=Path);ref.add_argument('--db',type=Path)
+    ref.add_argument('--exclude-sequence-sha256',action='append',default=[],help='Exclude all records with this complete DNA checksum; repeat for multiple records')
     index=libsub.add_parser('build-index',help='Build a private standalone pLannotate BLAST database')
     index.add_argument('-o','--output',required=True,type=Path);index.add_argument('--db',type=Path)
     index.add_argument('--timeout',type=int,default=180)
@@ -105,8 +106,12 @@ def main():
         if args.library_command=='stats':result=library.stats(args.db)
         elif args.library_command=='seed-demos':result=library.seed_demos(args.db)
         elif args.library_command=='export':
-            raw,revision=library.reference_genbank(args.db);args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_bytes(raw)
+            try:raw,revision,snapshot=library.reference_export(args.db,exclude_sequence_sha256=args.exclude_sequence_sha256)
+            except (OSError,ValueError) as exc:parser.exit(2,f'Error: {exc}\n')
+            args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_bytes(raw)
             result={'output':str(args.output),'revision':revision}
+            if 'selection' in snapshot:
+                result.update(selection=snapshot['selection'],metadata_revision=library.metadata_revision(snapshot))
         else:
             result=[library.ingest(p.read_bytes(),p.name,source_url=args.source_url,license_notice=args.license_notice,
                                    access_note=args.access_note,path=args.db) for p in args.inputs]
