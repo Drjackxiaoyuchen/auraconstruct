@@ -33,8 +33,27 @@ def _metadata_fields(c):
                 role_alternatives=q.get('library_role_alts',[f.role]),type_alternatives=q.get('library_type_alts',[f.type]))
 
 
-def _description_row(entry,revision):
-    blurb='Source annotation; function unverified. '+json.dumps({'library_revision':revision,**entry},sort_keys=True)
+def _reference_options(manifest):
+    if 'reference_selection' not in manifest:return {}
+    value=manifest['reference_selection']
+    keys={'policy','excluded_sequence_sha256','excluded_records','excluded_observations'}
+    if (manifest['schema_version']!=5 or not isinstance(value,dict) or set(value)!=keys or
+        value['policy']!=library.SELECTION_POLICY):
+        raise ValueError('Unsupported index reference exclusion policy.')
+    hashes=value['excluded_sequence_sha256']
+    if (not isinstance(hashes,list) or not hashes or
+        any(not isinstance(x,str) or not re.fullmatch('[0-9a-f]{64}',x) for x in hashes) or
+        hashes!=sorted(set(hashes)) or
+        any(type(value[k]) is not int or value[k]<0 for k in ('excluded_records','excluded_observations')) or
+        value['excluded_records']==0 and value['excluded_observations']!=0):
+        raise ValueError('Invalid index reference exclusion metadata.')
+    return {'exclude_sequence_sha256':hashes}
+
+
+def _description_row(entry,revision,reference_selection=None):
+    data={'library_revision':revision,**entry}
+    if reference_selection is not None:data['reference_selection']=reference_selection
+    blurb='Source annotation; function unverified. '+json.dumps(data,sort_keys=True)
     return dict(sseqid=entry['id'],name=entry['name'],type=entry['engine_type'],blurb=blurb)
 
 
@@ -58,9 +77,18 @@ def _verify_part_identities(manifest,root):
         if (not isinstance(snapshot,dict) or snapshot.get('schema_version')!=1 or snapshot.get('reference_policy')!=manifest['reference_policy'] or
             library.metadata_revision(snapshot)!=manifest['metadata_revision']):
             raise ValueError('Structured reference metadata revision mismatch.')
+        if snapshot.get('selection')!=manifest.get('reference_selection'):
+            raise ValueError('Index reference exclusions differ from the structured snapshot.')
         exact=[from_dict(c) for c in snapshot['records']]
         if [c.to_dict() for c in exact]!=snapshot['records']:
             raise ValueError('Structured reference record metadata is inconsistent with its DNA/model.')
+        for c in exact:
+            q=c.features[0].qualifiers;selection=manifest.get('reference_selection')
+            if selection:
+                if q.get('library_sel_policy')!=[selection['policy']] or q.get('library_excluded_sha')!=selection['excluded_sequence_sha256']:
+                    raise ValueError('Reference exclusion qualifiers differ from the recorded selection.')
+            elif 'library_sel_policy' in q or 'library_excluded_sha' in q:
+                raise ValueError('Reference exclusion qualifiers have no recorded selection.')
         def shape(c):return _part_identity(c)[0],c.sequence,c.features[0].strand
         if [shape(c) for c in records]!=[shape(c) for c in exact]:
             raise ValueError('Structured reference DNA differs from the GenBank snapshot.')
@@ -88,7 +116,7 @@ def _verify_part_identities(manifest,root):
     if seen!=indexed:raise ValueError('Search part identity mapping is incomplete.')
     if manifest['schema_version']==5:
         with (root/'descriptions.csv').open(newline='') as stream:rows=list(csv.DictReader(stream))
-        if rows!=[_description_row(e,manifest['reference_revision']) for e in manifest['entries']]:
+        if rows!=[_description_row(e,manifest['reference_revision'],manifest.get('reference_selection')) for e in manifest['entries']]:
             raise ValueError('Search description metadata differs from its structured source snapshot.')
 
 
@@ -106,6 +134,7 @@ def _fingerprint(manifest):
     if manifest['schema_version']>=3:keys+=('search_type_policy',)
     if manifest['schema_version']>=4:keys+=('part_identity_policy',)
     if manifest['schema_version']==5:keys+=('metadata_policy','metadata_revision')
+    if 'reference_selection' in manifest:keys+=('reference_selection',)
     return hashlib.sha256(json.dumps({k:manifest[k] for k in keys},sort_keys=True).encode()).hexdigest()
 
 
@@ -119,6 +148,7 @@ def index_status(directory,*,check_current=False,path=None):
         m=json.loads((root/'manifest.json').read_text())
         if not isinstance(m,dict):raise ValueError('Index manifest must be a JSON object.')
         if m.get('schema_version') not in (1,2,3,4,5) or m.get('status')!='ready':raise ValueError('Index build is not ready.')
+        reference_options=_reference_options(m)
         profile='source' if m['schema_version']==1 else m.get('profile')
         if m['schema_version']>=2 and (profile not in PROFILES or m.get('selection_policy')!=PROFILES[profile]):
             raise ValueError('Index profile and selection policy are inconsistent.')
@@ -141,6 +171,7 @@ def index_status(directory,*,check_current=False,path=None):
             _verify_part_identities(m,root)
             result['part_identity']='verified'
         if m['schema_version']==5:result['reference_metadata']='verified'
+        if reference_options:result['reference_selection']=m['reference_selection']
         result.update(ready=True,index_fingerprint=m['index_fingerprint'],reference_revision=m['reference_revision'],
                       entries=len(m['entries']),skipped=len(m['skipped']),profile=profile,config=str(root/m['config']),
                       search_type_policy=m.get('search_type_policy') if m['schema_version']>=3 else 'source-type-passthrough-v1',
@@ -153,7 +184,7 @@ def index_status(directory,*,check_current=False,path=None):
             result['freshness_reason']='Verify index integrity before comparing the current library.'
         else:
             try:
-                _,revision,snapshot=library.reference_export(path)
+                _,revision,snapshot=library.reference_export(path,**reference_options)
                 current=revision==result['reference_revision']
                 if m['schema_version']==5:
                     metadata=library.metadata_revision(snapshot)
@@ -167,10 +198,11 @@ def index_status(directory,*,check_current=False,path=None):
     return result
 
 
-def build_index(directory,path=None,timeout=180,*,profile='source'):
+def build_index(directory,path=None,timeout=180,*,profile='source',exclude_sequence_sha256=()):
     if timeout<=0:raise ValueError('Index build timeout must be positive.')
     if profile not in PROFILES:raise ValueError('Unknown index profile: '+str(profile))
-    raw,revision,snapshot=library.reference_export(path)
+    raw,revision,snapshot=(library.reference_export(path) if exclude_sequence_sha256==() else
+                           library.reference_export(path,exclude_sequence_sha256=exclude_sequence_sha256))
     records=[from_dict(c) for c in snapshot['records']];entries=[];skipped=[];sequences=[]
     for i,c in enumerate(records,1):
         digest,raw_digest=_part_identity(c)
@@ -208,6 +240,7 @@ def build_index(directory,path=None,timeout=180,*,profile='source'):
        'metadata_policy':METADATA_POLICY,'metadata_revision':library.metadata_revision(snapshot),
        'engine_version':version.stdout.splitlines()[0].strip(),'method':'blastn','config':'databases.yml',
        'entries':entries,'skipped':skipped}
+    if 'selection' in snapshot:m['reference_selection']=snapshot['selection']
     manifest=root/'manifest.json'
     def save():manifest.write_text(json.dumps(m,indent=2))
     save()
@@ -219,7 +252,7 @@ def build_index(directory,path=None,timeout=180,*,profile='source'):
         with (root/'descriptions.csv').open('w',newline='') as stream:
             writer=csv.DictWriter(stream,fieldnames=['sseqid','name','type','blurb']);writer.writeheader()
             for e in entries:
-                writer.writerow(_description_row(e,revision))
+                writer.writerow(_description_row(e,revision,m.get('reference_selection')))
         command=[exe,'makedb','-i',str(root/'parts.fasta'),'-n','auraconstruct','-m','blastn',
                  '-c',str(root/'descriptions.csv'),'-o',str(root),'--no-builtins']
         try:result=subprocess.run(command,env=env,capture_output=True,text=True,timeout=timeout,check=False)

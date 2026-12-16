@@ -58,6 +58,7 @@ def main():
     index.add_argument('-o','--output',required=True,type=Path);index.add_argument('--db',type=Path)
     index.add_argument('--timeout',type=int,default=180)
     index.add_argument('--profile',choices=['source','parts'],default='source',help='parts excludes unspecified/context region roles; source retains them')
+    index.add_argument('--exclude-sequence-sha256',action='append',default=[],help='Exclude complete DNA records before building the private reference index; repeat for multiple records')
     check_index=libsub.add_parser('index-status',help='Verify private index files and provenance')
     check_index.add_argument('directory',type=Path)
     check_index.add_argument('--check-current-library',action='store_true',help='Compare the snapshot with the current eligible library export; does not rebuild or activate it')
@@ -97,8 +98,11 @@ def main():
         if args.library_command in ('build-index','index-status'):
             from .library_index import build_index,index_status
             try:
-                result=(build_index(args.output,args.db,args.timeout,profile=args.profile) if args.library_command=='build-index'
-                        else index_status(args.directory,check_current=args.check_current_library,path=args.db))
+                if args.library_command=='build-index':
+                    options={'profile':args.profile}
+                    if args.exclude_sequence_sha256:options['exclude_sequence_sha256']=args.exclude_sequence_sha256
+                    result=build_index(args.output,args.db,args.timeout,**options)
+                else:result=index_status(args.directory,check_current=args.check_current_library,path=args.db)
             except (OSError,ValueError) as exc:parser.exit(2,f'Error: {exc}\n')
             print(json.dumps(result,indent=2))
             if not result['ready']:parser.exit(1)
