@@ -29,6 +29,8 @@ def main():
     selection.add_argument('--feature-role',choices=COMPARISON_ROLES,help='Compare explicit regulatory semantics across GenBank feature types; excludes label-only roles')
     validation.add_argument('--minimum-overlap',type=float,default=.9)
     validation.add_argument('--annotation-mode',choices=['default','detailed'],default='default')
+    validation.add_argument('--private-index',type=Path,help='Explicit private index directory; requires --index-fingerprint')
+    validation.add_argument('--index-fingerprint',help='Exact private index SHA-256; requires --private-index')
     review=sub.add_parser('review-annotation',help='Compare a saved result with source annotations; does not run an annotation engine')
     review.add_argument('input',type=Path,help='Original source sequence with reference annotations')
     review.add_argument('predicted',type=Path,help='Saved result: sequence file, construct JSON or single-record project JSON')
@@ -76,10 +78,13 @@ def main():
     if args.command=='validate-annotation':
         from .validation import validate_annotation
         try:
+            options={}
+            if args.private_index is not None or args.index_fingerprint is not None:
+                options.update(index_directory=args.private_index,index_fingerprint=args.index_fingerprint)
             report=validate_annotation(args.input,args.output,topology=args.topology,
                                        feature_type=args.feature_type,
                                        minimum_overlap=args.minimum_overlap,annotation_mode=args.annotation_mode,
-                                       feature_role=args.feature_role)
+                                       feature_role=args.feature_role,**options)
         except (OSError,ValueError) as exc:parser.exit(2,f'Error: {exc}\n')
         print(json.dumps({'status':report['status'],'report':str(args.output/'report.json'),
                           'predictions':report['predictions'],'assessment_available':report['comparison']['assessment_available'],

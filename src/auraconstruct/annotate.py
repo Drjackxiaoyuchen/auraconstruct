@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 import hashlib
+import json
 
 from Bio.Seq import Seq
 
@@ -133,10 +134,13 @@ def plannotate_available():
     return status()['ready']
 
 
-def plannotate(construct, timeout=600, *, mode='default'):
+def plannotate(construct, timeout=600, *, mode='default',index_directory=None,index_fingerprint=None):
     from . import engine
+    private=index_directory is not None or index_fingerprint is not None
+    if private and (index_directory is None or index_fingerprint is None):
+        raise ValueError('Supply both private index directory and fingerprint.')
     executable = engine.executable()
-    readiness=engine.status()
+    readiness=engine.private_index_status(index_directory,index_fingerprint) if private else engine.status()
     if not readiness['ready']:raise ValueError(readiness['reason'])
     flags=engine.annotation_flags(mode)
     c = deepcopy(construct)
@@ -146,6 +150,7 @@ def plannotate(construct, timeout=600, *, mode='default'):
         source = Path(tmp) / "input.fa"
         source.write_text(f">construct\n{c.sequence}\n")
         args = [executable, "batch", "-i", str(source), "-o", tmp, "-f", "annotated", '--cores', '2', *flags]
+        if private:args+=['-y',readiness['private_index']['config']]
         if c.topology == "linear":
             args.append("--linear")
         try:
@@ -154,12 +159,19 @@ def plannotate(construct, timeout=600, *, mode='default'):
             raise ValueError(f"pLannotate exceeded {timeout} seconds.") from exc
         if result.returncode:
             raise ValueError(f"pLannotate failed: {(result.stderr or result.stdout)[-2000:]}")
+        if private:engine.pinned_index(index_directory,index_fingerprint)
         outputs = list(Path(tmp).glob("annotated*.gb*"))
         if len(outputs) != 1:
             raise ValueError("pLannotate did not produce exactly one annotated GenBank file.")
         predicted = read_bytes(outputs[0].read_bytes(), outputs[0].name)[0]
         if predicted.sequence != c.sequence:
             raise ValueError("pLannotate changed the sequence. Results were not merged.")
+        if predicted.topology != c.topology:
+            raise ValueError("pLannotate changed the topology. Results were not merged.")
+        private_metadata=None
+        if private:
+            private_metadata=deepcopy(readiness['private_index'])
+            private_metadata['query_sequence_in_exclusion_mask']=hashlib.sha256(c.sequence.encode()).hexdigest() in private_metadata.get('reference_selection',{}).get('excluded_sequence_sha256',[])
         existing = {(f.label, tuple(map(tuple, f.segments)), f.strand) for f in c.features}
         for f in predicted.features:
             if (f.label, tuple(map(tuple, f.segments)), f.strand) in existing:
@@ -168,6 +180,7 @@ def plannotate(construct, timeout=600, *, mode='default'):
             f.source = "pLannotate-prediction"
             f.qualifiers.update(ac_engine_version=[readiness['version']],ac_db_version=[str(readiness['database_version'])],
                                 ac_db_fingerprint=[readiness['database_fingerprint']],ac_annotation_mode=[mode])
+            if private:f.qualifiers['ac_private_index']=[json.dumps(private_metadata,sort_keys=True)]
             c.features.append(f)
         if c.features:c.warnings=[w for w in c.warnings if not w.startswith('No annotations found')]
         c.warnings.append("pLannotate annotations are sequence-similarity predictions. Review boundaries and function.")
@@ -179,4 +192,5 @@ def plannotate(construct, timeout=600, *, mode='default'):
                      'time_utc':datetime.now(timezone.utc).isoformat(),'sequence_sha256':hashlib.sha256(c.sequence.encode()).hexdigest(),
                      'topology':c.topology,'features_added':len(c.features)-len(construct.features),
                      'reference':'https://doi.org/10.1093/nar/gkab374'})
+        if private:runs[-1]['private_index']=private_metadata
     return validate(c)

@@ -169,7 +169,7 @@ def review_annotation(input_path,predicted_path,output_dir,*,minimum_overlap=.9)
     return report
 
 
-def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,minimum_overlap=.9,annotation_mode='default',feature_role=None):
+def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,minimum_overlap=.9,annotation_mode='default',feature_role=None,index_directory=None,index_fingerprint=None):
     """Run pLannotate on DNA alone; retain the original for comparison only afterwards."""
     input_path=Path(input_path);output_dir=Path(output_dir)
     raw=input_path.read_bytes();records=read_bytes(raw,input_path.name)
@@ -180,6 +180,9 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,
     # Validate comparison options before starting a potentially long search.
     _check_options(feature_type,minimum_overlap,feature_role)
     if annotation_mode not in ('default','detailed'):raise ValueError('Unknown annotation mode: '+str(annotation_mode))
+    private=index_directory is not None or index_fingerprint is not None
+    if private and (index_directory is None or not isinstance(index_fingerprint,str) or not re.fullmatch('[0-9a-fA-F]{64}',index_fingerprint)):
+        raise ValueError('Supply both private index directory and its 64-character fingerprint.')
     output_dir.mkdir(parents=True,exist_ok=False)
     query=Construct(reference.id,reference.name,reference.sequence,reference.topology,[],input_path.name,'fasta')
     report={'schema_version':1,'status':'running','started_utc':datetime.now(timezone.utc).isoformat(),
@@ -188,13 +191,16 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,
             'topology':query.topology,'withheld_features':len(reference.features),'engine_input_features':0,
             'annotation_mode':annotation_mode}
     report['source_feature_types']=dict(Counter(f.type for f in reference.features))
+    if private:report['private_index_request']={'directory':str(Path(index_directory).resolve()),'fingerprint':index_fingerprint.lower()}
     report_path=output_dir/'report.json'
     def save():report_path.write_text(json.dumps(report,indent=2))
     save();started=monotonic()
     try:
         (output_dir/'source-input.bin').write_bytes(raw)
         (output_dir/'query.fa').write_text('>query\n'+query.sequence+'\n')
-        predicted=plannotate(query,mode=annotation_mode)
+        options={'mode':annotation_mode}
+        if private:options.update(index_directory=index_directory,index_fingerprint=index_fingerprint)
+        predicted=plannotate(query,**options)
         comparison=compare_annotations(reference,predicted,feature_type,minimum_overlap,feature_role=feature_role)
         pages=build_pages(predicted,layout='singleline',palette='aureka',coordinates=True,detail='detailed')
         if len(pages)!=1:raise ValueError('Single-line validation export did not produce exactly one figure page.')

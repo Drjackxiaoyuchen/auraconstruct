@@ -57,6 +57,32 @@ def annotation_modes(readiness):
     return modes
 
 
+def pinned_index(directory,fingerprint):
+    """Verify an explicit private snapshot; never fall back to builtin databases."""
+    from .library_index import index_status
+    if not isinstance(fingerprint,str) or not re.fullmatch('[0-9a-fA-F]{64}',fingerprint):
+        raise ValueError('A private index requires its exact 64-character SHA-256 fingerprint.')
+    selected=index_status(directory)
+    if not selected['ready']:raise ValueError('Private index verification failed: '+selected['reason'])
+    if selected['index_fingerprint']!=fingerprint.lower():raise ValueError('Private index fingerprint does not match the requested snapshot.')
+    return selected
+
+
+def private_index_status(directory,fingerprint):
+    selected=pinned_index(directory,fingerprint)
+    exe=executable()
+    if not exe:raise ValueError('pLannotate is not installed.')
+    env=environment(exe)
+    if not shutil.which('blastn',path=env['PATH']):raise ValueError('Missing private-index search tool: blastn.')
+    try:version=subprocess.run([exe,'--version'],env=env,capture_output=True,text=True,timeout=20,check=False)
+    except (OSError,subprocess.TimeoutExpired) as exc:raise ValueError('Cannot check private-index engine version: '+str(exc)) from exc
+    if version.returncode or not version.stdout.splitlines():raise ValueError('Cannot check private-index engine version.')
+    installed=version.stdout.splitlines()[0].strip()
+    if installed!=selected['engine_version']:raise ValueError('Private index builder and installed pLannotate versions differ; rebuild or use the matching engine.')
+    return dict(ready=True,version=installed,database_version='private-'+selected['index_fingerprint'][:12],
+                database_fingerprint=selected['index_fingerprint'],private_index=selected)
+
+
 def _database_files(manifest,root):
     """Validate the manifest and keep all index reads inside the reported bundle."""
     entries=manifest.get('files')

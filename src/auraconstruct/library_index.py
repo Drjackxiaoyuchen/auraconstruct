@@ -173,6 +173,7 @@ def index_status(directory,*,check_current=False,path=None):
         if m['schema_version']==5:result['reference_metadata']='verified'
         if reference_options:result['reference_selection']=m['reference_selection']
         result.update(ready=True,index_fingerprint=m['index_fingerprint'],reference_revision=m['reference_revision'],
+                      engine_version=m['engine_version'],reference_policy=m['reference_policy'],
                       entries=len(m['entries']),skipped=len(m['skipped']),profile=profile,config=str(root/m['config']),
                       search_type_policy=m.get('search_type_policy') if m['schema_version']>=3 else 'source-type-passthrough-v1',
                       part_identity_policy=m.get('part_identity_policy') if m['schema_version']>=4 else 'legacy-unchecked',

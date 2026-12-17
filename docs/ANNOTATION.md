@@ -369,3 +369,21 @@ Repeat the hash option to withhold multiple complete records. The immutable sche
 Freshness uses the recorded exclusion mask when comparing the current library, including exact selection counts and retained metadata. Adding another excluded record can therefore make metadata stale even if retained reference DNA is unchanged. Integrity verifies the frozen snapshot; freshness compares it with the current selected source pool. Neither proves search coverage or that a predicted label is biologically correct. Use DNA-only queries, retain their original annotations separately for coordinate review, and record the selected index fingerprint and exclusion audit with predictions. The default studio database remains unchanged.
 
 This is complete-record identity filtering, not a leakage-proof biological benchmark. Rotated, reverse-complemented, related or differently deposited DNA strings are not automatically grouped. Shared parts in retained records can still match; publication/lab relatedness and common database overlap remain separate concerns. A held-out exact match is reference identity evidence, not functional validation, and pLannotate predictions remain a distinct evidence class. Record exclusion choices and separate source/prediction denominators when evaluating coverage.
+
+## Validating with a pinned private pLannotate index
+
+From v0.7.26, the source-withheld runner accepts an explicit private directory and the exact index fingerprint reported by `library index-status`:
+
+```bash
+auraconstruct validate-annotation /private/source.gb -o /private/new-run \
+  --private-index /private/filtered-parts-v1 \
+  --index-fingerprint EXACT_INDEX_SHA256
+```
+
+Replace the placeholder with the real 64-character SHA-256. Both options are required together. Python `validate_annotation` and `plannotate` accept `index_directory` and `index_fingerprint`; ordinary calls retain the default engine databases. This option is not exposed through the studio or browser API and does not activate a global configuration.
+
+The private route verifies the frozen index and requested fingerprint before searching, requires `blastn` and the same reported engine version used to build it, and passes that index's configuration to pLannotate. It does not depend on builtin database readiness or silently fall back to builtins. It verifies index integrity and the pin again after a successful search before accepting results. DNA or topology changes reject the output. Verification describes the bytes observed at those checks; do not edit an index while it is being used.
+
+Each annotation run retains the verified index fingerprint, reference/metadata revisions, profile and recorded selection audit, including whether the complete query DNA hash appears in its exclusion mask. This boolean describes the requested identity mask; it does not prove related records, common parts, rotations or reverse complements were withheld. Unfiltered indexes are permitted and report false. No exclusion is applied automatically. New prediction features carry their own private-index metadata; imported features remain unchanged. Exact structured claims remain in project JSON and editable PowerPoint notes, including runs with no added features. GenBank free-text qualifiers can wrap long JSON/checksums; use project JSON for exact values.
+
+Integrity and library freshness remain separate. This runner uses the explicitly pinned snapshot and reports freshness as not checked; use `library index-status --check-current-library` separately when needed. A stale but intact snapshot can still be deliberately evaluated. Invalid/mismatched selections fail clearly; a search-time verification failure produces a failed validation report, with no successful figure export. Successful predictions are compared with withheld annotations using the existing denominators and uncertainty rules, without changing source storage or reference eligibility.
