@@ -115,6 +115,33 @@ def _compact_glyph(page,f,a,b,y,color,container=False,strand=None):
             item.x=edge+4;item.y=y+4;item.w=14;item.h=18;item.size=12
 
 
+def _label_leaders(page,labels,y,pitch,size):
+    """Route orthogonal leaders through tier gaps, outside all label boxes."""
+    occupied={}
+    for label in labels:
+        occupied.setdefault(label['row'],[]).append((label['x']-3,label['x']+label['width']+3))
+    for label in labels:
+        x=label['anchor'];yy=y-30;points=[(x,yy)]
+        for row in range(label['row']):
+            # Labels on each tier already have horizontal clearance. Choose the
+            # nearest free channel, moving only in the gap below this tier.
+            for a,b in occupied.get(row,[]):
+                if a<x<b:
+                    x=a if x-a<=b-x else b
+                    break
+            points.append((x,yy))
+            top=y-63-row*pitch
+            yy=top-(pitch-size*1.45)/2
+            points.append((x,yy))
+        cx=label['x']+label['width']/2
+        points.extend([(cx,yy),(cx,y-63-label['row']*pitch+size*1.45+2)])
+        compact=[points[0]]
+        for point in points[1:]:
+            if point!=compact[-1]:compact.append(point)
+        _path(page,[('M',*compact[0]),*[('L',*point) for point in compact[1:]]],
+              stroke=FAINT,sw=1,group=label['feature'].id,name='Feature label leader')
+
+
 def single_line_pages(c,features,palette,title=None):
     left,right=82,W-82
     scale=(right-left)/c.length
@@ -136,12 +163,9 @@ def single_line_pages(c,features,palette,title=None):
         container=any(other.id!=f.id and a<=u<v<=b and (u,v)!=(a,b) for other,u,v,_ in segments)
         _compact_glyph(p,f,left+a*scale,left+b*scale,y,color_for(f,palette),container,strand)
     # Leaders and labels remain part of their editable feature group.
+    _label_leaders(p,labels,y,pitch,size)
     for l in labels:
         f=l['feature'];ly=y-63-l['row']*pitch
-        cx=l['x']+l['width']/2
-        p.line(l['anchor'],y-30,l['anchor'],ly+size+9,FAINT,1,f.id)
-        if abs(cx-l['anchor'])>2:
-            p.line(l['anchor'],ly+size+9,cx,ly+size+3,FAINT,1,f.id)
         p.text(l['text'],l['x'],ly,l['width'],size,INK,f.role=='cds','center',f.id)
     if not features:p.text('Unannotated DNA',left,y-57,right-left,18,MUTED,align='center')
     axis=y+43
@@ -182,7 +206,8 @@ def single_line_pages(c,features,palette,title=None):
         p.notes += '\nA question mark beside an oriented role glyph means its strand is undetermined. The glyph conveys the recorded role; review orientation in context.'
     p.notes += ('\nSingle-line view: exactly one continuous DNA backbone per construct. Glyph centers and CDS spans use the imported sequence coordinates. '
                 'Small symbols have a minimum readable size. Parent feature outlines and overlapping subregions share the same backbone. '
-                'Labels are arranged in tiers above the backbone; long display labels may shorten, with complete labels retained here. '
+                'Labels are arranged in tiers above the backbone; leaders route through tier gaps around label boxes. '
+                'Long display labels may shorten, with complete labels retained here. '
                 'Axis values are sequence-boundary coordinates (0 to sequence length); feature intervals in notes/table are 1-based inclusive. '
                 'Module brackets use explicit module assignments, not inferred regulatory interactions. Compact labels keep full callouts in the review table and these notes.')
     return [p]
