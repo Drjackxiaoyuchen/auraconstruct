@@ -15,8 +15,14 @@ from .model import Construct, ROLES, infer_role
 from .pptx import to_pptx
 from .scene import build_pages, to_svg
 from .sequence_io import read_bytes, to_genbank, from_dict, FUZZY_BOUNDS, UNKNOWN_STRANDS
+from . import __version__
 
 COMPARISON_ROLES=('promoter','rbs','terminator','operator','polya_signal','polya_site')
+COMPARISON_POLICY='coordinate-agreement-with-retained-uncertainty-v1'
+
+
+def _comparison_provenance():
+    return {'tool':'AuraConstruct','version':__version__,'policy':COMPARISON_POLICY}
 
 
 def _semantic_roles(feature):
@@ -104,6 +110,7 @@ def compare_annotations(reference,predicted,feature_type=None,minimum_overlap=.9
     # Do not silently assign duplicate/overlapping annotations to a single best-looking pair.
     unique=[p for p in pairs if rc[p['reference_index']]==pc[p['prediction_index']]==1]
     return {'feature_type':None if feature_role else feature_type,'feature_role':feature_role,
+            'comparison_provenance':_comparison_provenance(),
             'selection_basis':'explicit-source-semantics-v1' if feature_role else 'exact-feature-type',
             'minimum_reciprocal_overlap':minimum_overlap,
             'assessment_available':bool(eligible_refs),
@@ -152,6 +159,7 @@ def review_annotation(input_path,predicted_path,output_dir,*,minimum_overlap=.9)
     # Reject incompatible inputs before creating output; never replace an earlier review.
     output_dir=Path(output_dir);output_dir.mkdir(parents=True,exist_ok=False)
     report={'schema_version':1,'status':'running','review_kind':'saved-result-coordinate-review',
+            'comparison_provenance':_comparison_provenance(),
             'engine_executed':False,'reviewed_utc':datetime.now(timezone.utc).isoformat(),
             'source_input':{'name':Path(input_path).name,'sha256':hashlib.sha256(raw).hexdigest(),'features':len(reference.features)},
             'prediction_input':{'name':Path(predicted_path).name,'sha256':hashlib.sha256(predicted_raw).hexdigest(),'features':len(predicted.features)},
@@ -189,6 +197,7 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,
     output_dir.mkdir(parents=True,exist_ok=False)
     query=Construct(reference.id,reference.name,reference.sequence,reference.topology,[],input_path.name,'fasta')
     report={'schema_version':1,'status':'running','started_utc':datetime.now(timezone.utc).isoformat(),
+            'comparison_provenance':_comparison_provenance(),
             'input_name':input_path.name,'input_raw_sha256':hashlib.sha256(raw).hexdigest(),
             'sequence_sha256':hashlib.sha256(query.sequence.encode()).hexdigest(),'length':query.length,
             'topology':query.topology,'withheld_features':len(reference.features),'engine_input_features':0,

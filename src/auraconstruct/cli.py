@@ -71,6 +71,7 @@ def main():
         try:report=review_annotation(args.input,args.predicted,args.output,minimum_overlap=args.minimum_overlap)
         except (OSError,ValueError) as exc:parser.exit(2,f'Error: {exc}\n')
         print(json.dumps({'status':report['status'],'review_kind':report['review_kind'],'engine_executed':False,
+                          'comparison_provenance':report.get('comparison_provenance'),
                           'report':str(args.output/'report.json'),
                           'comparisons':{key:{'assessment_available':value['assessment_available'],**value['summary']}
                                          for key,value in report['comparisons'].items()}},indent=2))
@@ -87,6 +88,7 @@ def main():
                                        feature_role=args.feature_role,**options)
         except (OSError,ValueError) as exc:parser.exit(2,f'Error: {exc}\n')
         print(json.dumps({'status':report['status'],'report':str(args.output/'report.json'),
+                          'comparison_provenance':report.get('comparison_provenance'),
                           'predictions':report['predictions'],'assessment_available':report['comparison']['assessment_available'],
                           'feature_type':report['comparison'].get('feature_type'),
                           'feature_role':report['comparison'].get('feature_role'),
