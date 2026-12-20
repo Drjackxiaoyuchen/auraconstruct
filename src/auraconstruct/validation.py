@@ -14,7 +14,7 @@ from .annotate import plannotate
 from .model import Construct, ROLES, infer_role
 from .pptx import to_pptx
 from .scene import build_pages, to_svg
-from .sequence_io import read_bytes, to_genbank, from_dict
+from .sequence_io import read_bytes, to_genbank, from_dict, FUZZY_BOUNDS, UNKNOWN_STRANDS
 
 COMPARISON_ROLES=('promoter','rbs','terminator','operator','polya_signal','polya_site')
 
@@ -61,6 +61,8 @@ def _features(construct,kind,role=None):
         reason=('role not established by source semantics' if role and role not in semantics else
                 'conflicting source semantics' if role and len(semantics)>1 else
                 'fuzzy boundaries' if f.fuzzy else
+                'boundary uncertainty metadata requires review' if FUZZY_BOUNDS in f.qualifiers else
+                'strand uncertainty metadata requires review' if UNKNOWN_STRANDS in f.qualifiers else
                 'unknown or mixed strand' if f.strand not in (-1,1) or
                 any(s!=f.strand for s in f.segment_strands) else None)
         rows.append({'index':index,'id':f.id,'label':f.label,'segments':deepcopy(f.segments),
@@ -120,7 +122,8 @@ def compare_annotations(reference,predicted,feature_type=None,minimum_overlap=.9
                        'ambiguous_prediction_indices':sorted(i for i,n in pc.items() if n>1)},
             'interpretation':'Coordinate agreement only. Names are not matching criteria. Counts are features, not genes or verified functions. '
                              'Deposited annotations may be incomplete or wrong; unmatched predictions are not established false positives. '
-                             'Fuzzy/unknown/mixed-strand features are excluded from agreement counts. Duplicates and ambiguous overlaps remain explicit. '
+                             'Fuzzy/unknown/mixed-strand features and features carrying boundary/strand uncertainty metadata are excluded from agreement counts. '
+                             'Metadata presence does not establish validity or recover missing uncertainty. Duplicates and ambiguous overlaps remain explicit. '
                              'Role selection uses explicit feature types, regulatory_class or exact SO terms; label/display-only roles and semantic conflicts are excluded.'}
 
 
