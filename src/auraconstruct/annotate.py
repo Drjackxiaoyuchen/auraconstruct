@@ -134,8 +134,8 @@ def plannotate_available():
     return status()['ready']
 
 
-def plannotate(construct, timeout=600, *, mode='default',index_directory=None,index_fingerprint=None):
-    from . import engine
+def plannotate(construct, timeout=600, *, mode='default',index_directory=None,index_fingerprint=None,audit_directory=None):
+    from . import engine,engine_audit
     private=index_directory is not None or index_fingerprint is not None
     if private and (index_directory is None or index_fingerprint is None):
         raise ValueError('Supply both private index directory and fingerprint.')
@@ -146,6 +146,7 @@ def plannotate(construct, timeout=600, *, mode='default',index_directory=None,in
     c = deepcopy(construct)
     if c.topology == "unknown":
         raise ValueError("Set linear or circular topology before running pLannotate.")
+    audit=engine_audit.prepare(audit_directory)
     with tempfile.TemporaryDirectory(prefix="auraconstruct-") as tmp:
         source = Path(tmp) / "input.fa"
         source.write_text(f">construct\n{c.sequence}\n")
@@ -153,10 +154,20 @@ def plannotate(construct, timeout=600, *, mode='default',index_directory=None,in
         if private:args+=['-y',readiness['private_index']['config']]
         if c.topology == "linear":
             args.append("--linear")
+        evidence=dict(engine='pLannotate',engine_version=readiness['version'],database_fingerprint=readiness['database_fingerprint'],
+                      annotation_mode=mode,command=args,timeout_seconds=timeout,
+                      started_utc=datetime.now(timezone.utc).isoformat(),topology=c.topology,
+                      sequence_sha256=hashlib.sha256(c.sequence.encode()).hexdigest())
         try:
             result = subprocess.run(args, env=engine.environment(executable),capture_output=True, text=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired as exc:
+            engine_audit.capture(audit,tmp,evidence,stdout=exc.stdout,stderr=exc.stderr,status='timeout',error=exc)
             raise ValueError(f"pLannotate exceeded {timeout} seconds.") from exc
+        except OSError as exc:
+            engine_audit.capture(audit,tmp,evidence,status='execution-failed',error=exc)
+            raise
+        engine_audit.capture(audit,tmp,evidence,stdout=result.stdout,stderr=result.stderr,returncode=result.returncode,
+                             status='process-completed' if result.returncode==0 else 'process-failed')
         if result.returncode:
             raise ValueError(f"pLannotate failed: {(result.stderr or result.stdout)[-2000:]}")
         if private:engine.pinned_index(index_directory,index_fingerprint)

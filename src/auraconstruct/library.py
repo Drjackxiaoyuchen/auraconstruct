@@ -14,7 +14,7 @@ from Bio.Seq import Seq
 from .model import Construct, Feature, infer_role
 from .sequence_io import read_bytes, to_genbank, from_dict, UNKNOWN_STRANDS, FUZZY_BOUNDS
 
-REFERENCE_POLICY='source-semantics-v4'
+REFERENCE_POLICY='source-semantics-v5'
 REFERENCE_METADATA_POLICY='structured-reference-json-v1'
 SELECTION_POLICY='exclude-record-sequence-sha256-v1'
 
@@ -33,7 +33,10 @@ def _hash(value):
 
 def _evidence(kind,qualifiers,source='imported'):
     sources={source,*qualifiers.get('auraconstruct_source',[])}
-    if 'pLannotate-prediction' in sources or any(qualifiers.get(k) for k in ('ac_engine_version','ac_db_fingerprint')):
+    annotators=qualifiers.get('annotator',[])
+    if isinstance(annotators,str):annotators=[annotators]
+    native_prediction=isinstance(annotators,list) and any(isinstance(value,str) and value.strip().lower()=='plannotate' for value in annotators)
+    if native_prediction or 'pLannotate-prediction' in sources or any(qualifiers.get(k) for k in ('ac_engine_version','ac_db_fingerprint')):
         return 'predicted'
     if any(s.startswith('exact-reference:') for s in sources) or qualifiers.get('library_part_sha256'):
         return 'reference-match'

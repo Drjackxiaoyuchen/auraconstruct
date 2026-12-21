@@ -31,6 +31,7 @@ def main():
     validation.add_argument('--annotation-mode',choices=['default','detailed'],default='default')
     validation.add_argument('--private-index',type=Path,help='Explicit private index directory; requires --index-fingerprint')
     validation.add_argument('--index-fingerprint',help='Exact private index SHA-256; requires --private-index')
+    validation.add_argument('--retain-engine-output',action='store_true',help='Retain private raw pLannotate files, logs and a checksummed process manifest')
     review=sub.add_parser('review-annotation',help='Compare a saved result with source annotations; does not run an annotation engine')
     review.add_argument('input',type=Path,help='Original source sequence with reference annotations')
     review.add_argument('predicted',type=Path,help='Saved result: sequence file, construct JSON or single-record project JSON')
@@ -80,6 +81,7 @@ def main():
         from .validation import validate_annotation
         try:
             options={}
+            if args.retain_engine_output:options['retain_engine_output']=True
             if args.private_index is not None or args.index_fingerprint is not None:
                 options.update(index_directory=args.private_index,index_fingerprint=args.index_fingerprint)
             report=validate_annotation(args.input,args.output,topology=args.topology,
@@ -90,6 +92,7 @@ def main():
         print(json.dumps({'status':report['status'],'report':str(args.output/'report.json'),
                           'comparison_provenance':report.get('comparison_provenance'),
                           'predictions':report['predictions'],'assessment_available':report['comparison']['assessment_available'],
+                          'engine_audit':report.get('engine_audit'),
                           'feature_type':report['comparison'].get('feature_type'),
                           'feature_role':report['comparison'].get('feature_role'),
                           'assessment_note':report['comparison']['assessment_note'],'comparison':report['comparison']['summary']},indent=2))

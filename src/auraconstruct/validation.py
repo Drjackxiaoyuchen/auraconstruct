@@ -180,7 +180,7 @@ def review_annotation(input_path,predicted_path,output_dir,*,minimum_overlap=.9)
     return report
 
 
-def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,minimum_overlap=.9,annotation_mode='default',feature_role=None,index_directory=None,index_fingerprint=None):
+def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,minimum_overlap=.9,annotation_mode='default',feature_role=None,index_directory=None,index_fingerprint=None,retain_engine_output=False):
     """Run pLannotate on DNA alone; retain the original for comparison only afterwards."""
     input_path=Path(input_path);output_dir=Path(output_dir)
     raw=input_path.read_bytes();records=read_bytes(raw,input_path.name)
@@ -203,6 +203,7 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,
             'topology':query.topology,'withheld_features':len(reference.features),'engine_input_features':0,
             'annotation_mode':annotation_mode}
     report['source_feature_types']=dict(Counter(f.type for f in reference.features))
+    if retain_engine_output:report['retain_engine_output']=True
     if private:report['private_index_request']={'directory':str(Path(index_directory).resolve()),'fingerprint':index_fingerprint.lower()}
     report_path=output_dir/'report.json'
     def save():report_path.write_text(json.dumps(report,indent=2))
@@ -212,6 +213,7 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,
         (output_dir/'query.fa').write_text('>query\n'+query.sequence+'\n')
         options={'mode':annotation_mode}
         if private:options.update(index_directory=index_directory,index_fingerprint=index_fingerprint)
+        if retain_engine_output:options['audit_directory']=output_dir/'engine-output'
         predicted=plannotate(query,**options)
         comparison=compare_annotations(reference,predicted,feature_type,minimum_overlap,feature_role=feature_role)
         pages=build_pages(predicted,layout='singleline',palette='aureka',coordinates=True,detail='detailed')
@@ -229,5 +231,7 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,
     except Exception as exc:
         report.update(status='failed',error=str(exc),error_type=type(exc).__name__);raise
     finally:
+        audit=output_dir/'engine-output/process.json'
+        if retain_engine_output and audit.is_file():report['engine_audit']={'manifest':'engine-output/process.json','sha256':hashlib.sha256(audit.read_bytes()).hexdigest()}
         report.update(seconds=round(monotonic()-started,3),finished_utc=datetime.now(timezone.utc).isoformat());save()
     return report
