@@ -85,6 +85,38 @@ def _check_options(feature_type,minimum_overlap,feature_role=None):
     elif feature_type is not None and not feature_type:raise ValueError('Choose a GenBank feature type to compare.')
 
 
+def _unmatched_overlap_review(references,predictions,minimum_overlap):
+    """Bounded coordinate diagnostics; never promote a rejected overlap to a candidate."""
+    rows=[]
+    def rank(row):return (-min(row['reference_overlap'],row['prediction_overlap']),
+                          -max(row['reference_overlap'],row['prediction_overlap']),row['prediction_index'])
+    for reference in references:
+        best=[];count=0;nr=sum(b-a for a,b in reference['intervals'])
+        for prediction in predictions:
+            shared=sum(max(0,min(b,d)-max(a,c)) for a,b in reference['intervals'] for c,d in prediction['intervals'])
+            if not shared:continue
+            np=sum(b-a for a,b in prediction['intervals']);ro=shared/nr;po=shared/np
+            same=reference['strand']==prediction['strand'];reasons=[]
+            if not same:reasons.append('strand mismatch')
+            if ro<minimum_overlap:reasons.append('reference coverage below minimum')
+            if po<minimum_overlap:reasons.append('prediction coverage below minimum')
+            row={'prediction_index':prediction['index'],'intersection_bp':shared,
+                 'reference_bp':nr,'prediction_bp':np,'reference_overlap':ro,'prediction_overlap':po,
+                 'same_strand':same,'rejection_reasons':reasons}
+            count+=1;best=sorted([*best,row],key=rank)[:3]
+        rows.append({'reference_index':reference['index'],'overlapping_prediction_count':count,
+                     'omitted_prediction_count':max(0,count-3),'overlaps':best})
+    return {'policy':'eligible-positive-overlap-top3-v1','limit_per_reference':3,
+            'ranking':'Descending minimum reciprocal coverage, then maximum coverage, then ascending prediction index; '
+                      'labels and strand agreement are not ranking criteria.',
+            'references':rows,
+            'note':'Diagnostics for eligible reference features without candidates only. Positive interval-union overlaps '
+                   'with otherwise eligible predictions of the selected type/role are shown on either known strand. '
+                   'Excluded uncertainty/semantic conflicts and zero overlaps are not ranked. '
+                   'No alignment, label matching, functional equivalence or candidate promotion is performed; '
+                   'counts and thresholds are unchanged. Truncation and no overlapping predictions remain explicit.'}
+
+
 def compare_annotations(reference,predicted,feature_type=None,minimum_overlap=.9,*,feature_role=None):
     """Compare explicit type/role and known-strand coverage, without claiming accuracy."""
     if reference.sequence!=predicted.sequence or reference.topology!=predicted.topology:
@@ -109,6 +141,7 @@ def compare_annotations(reference,predicted,feature_type=None,minimum_overlap=.9
     rc=Counter(p['reference_index'] for p in pairs);pc=Counter(p['prediction_index'] for p in pairs)
     # Do not silently assign duplicate/overlapping annotations to a single best-looking pair.
     unique=[p for p in pairs if rc[p['reference_index']]==pc[p['prediction_index']]==1]
+    unmatched=[r for r in eligible_refs if r['index'] not in rc]
     return {'feature_type':None if feature_role else feature_type,'feature_role':feature_role,
             'comparison_provenance':_comparison_provenance(),
             'selection_basis':'explicit-source-semantics-v1' if feature_role else 'exact-feature-type',
@@ -119,7 +152,8 @@ def compare_annotations(reference,predicted,feature_type=None,minimum_overlap=.9
             'coordinate_system':'0-based half-open; original ordered segments retained',
             'reference_features':refs,'prediction_features':preds,'coordinate_candidates':pairs,
             'unambiguous_pairs':unique,
-            'unmatched_reference_features':[r for r in eligible_refs if r['index'] not in rc],
+            'unmatched_reference_features':unmatched,
+            'unmatched_reference_overlap_review':_unmatched_overlap_review(unmatched,eligible_preds,minimum_overlap),
             'unmatched_prediction_features':[p for p in eligible_preds if p['index'] not in pc],
             'summary':{'reference_total':len(refs),'prediction_total':len(preds),
                        'reference_eligible':len(eligible_refs),'prediction_eligible':len(eligible_preds),
