@@ -122,3 +122,56 @@ def test_cli_passes_pinned_private_selection_explicitly(tmp_path,monkeypatch,cap
     monkeypatch.setattr('auraconstruct.validation.validate_annotation',validate)
     monkeypatch.setattr('sys.argv',['auraconstruct','validate-annotation','source.gb','-o',str(tmp_path/'out'),'--private-index',str(tmp_path),'--index-fingerprint',PIN])
     main();assert json.loads(capsys.readouterr().out)['status']=='completed'
+
+
+@pytest.mark.parametrize('mask',['absent','different-query'])
+def test_required_query_exclusion_rejects_before_batch_or_audit_creation(runtime,tmp_path,mask):
+    if mask=='absent':runtime['selected'].pop('reference_selection')
+    else:runtime['selected']['reference_selection']['excluded_sequence_sha256']=['f'*64]
+    c=query();before=deepcopy(c.to_dict());selected=deepcopy(runtime['selected']);audit=tmp_path/'audit'
+    with pytest.raises(ValueError,match='does not include this complete query DNA'):
+        plannotate(c,index_directory='/private/index',index_fingerprint=PIN,audit_directory=audit,require_query_exclusion=True)
+    assert runtime['batch_calls']==0 and c.to_dict()==before and runtime['selected']==selected and not audit.exists()
+
+
+@pytest.mark.parametrize('predictions',[0,1])
+def test_required_masked_validation_retains_requirement_separately_from_query_identity_claim(runtime,tmp_path,predictions):
+    runtime['predictions']=predictions;source=tmp_path/'source.gb';source.write_bytes(to_genbank(query()));output=tmp_path/'run'
+    report=validate_annotation(source,output,index_directory='/private/index',index_fingerprint=PIN,require_query_exclusion=True,retain_engine_output=True)
+    assert report['query_exclusion_required'] and report['engine_input_features']==0 and runtime['batch_calls']==1
+    run=report['annotation_runs'][0];assert run['query_exclusion_required'] and run['private_index']['query_sequence_in_exclusion_mask']
+    saved=from_dict(json.loads((output/'predicted.json').read_text()));assert saved.provenance['annotation_runs'][0]==run
+    manifest=output/report['engine_audit']['manifest'];process=json.loads(manifest.read_text())
+    assert process['query_exclusion_required'] and process['sequence_sha256']==hashlib.sha256(query().sequence.encode()).hexdigest()
+    assert hashlib.sha256(manifest.read_bytes()).hexdigest()==report['engine_audit']['sha256']
+
+
+def test_unmasked_validation_records_failed_requirement_without_search_outputs(runtime,tmp_path):
+    runtime['selected'].pop('reference_selection');source=tmp_path/'source.gb';source.write_bytes(to_genbank(query()));output=tmp_path/'run'
+    with pytest.raises(ValueError,match='exclusion mask does not include'):
+        validate_annotation(source,output,index_directory='/private/index',index_fingerprint=PIN,require_query_exclusion=True,retain_engine_output=True)
+    report=json.loads((output/'report.json').read_text())
+    assert report['status']=='failed' and report['query_exclusion_required'] and runtime['batch_calls']==0
+    assert not (output/'engine-output').exists() and 'engine_audit' not in report and 'comparison' not in report
+    assert not (output/'predicted.json').exists() and not (output/'figure.pptx').exists()
+
+
+def test_requirement_without_explicit_private_selection_stops_before_engine_or_output(tmp_path,monkeypatch):
+    source=tmp_path/'source.gb';source.write_bytes(to_genbank(query()))
+    monkeypatch.setattr(engine,'executable',lambda:pytest.fail('Invalid request must not probe engine.'))
+    with pytest.raises(ValueError,match='explicit private index'):
+        plannotate(query(),require_query_exclusion=True)
+    with pytest.raises(ValueError,match='explicit private index'):
+        validate_annotation(source,tmp_path/'run',require_query_exclusion=True)
+    assert not (tmp_path/'run').exists()
+
+
+def test_cli_passes_required_exclusion_only_when_requested(tmp_path,monkeypatch,capsys):
+    from auraconstruct.cli import main
+    def validate(*args,**kwargs):
+        assert kwargs['require_query_exclusion'] is True and kwargs['index_fingerprint']==PIN
+        return dict(status='completed',predictions=0,comparison=dict(assessment_available=False,assessment_note='No reference CDS',summary={}))
+    monkeypatch.setattr('auraconstruct.validation.validate_annotation',validate)
+    monkeypatch.setattr('sys.argv',['auraconstruct','validate-annotation','source.gb','-o',str(tmp_path/'out'),
+        '--private-index',str(tmp_path),'--index-fingerprint',PIN,'--require-query-exclusion'])
+    main();assert json.loads(capsys.readouterr().out)['status']=='completed'

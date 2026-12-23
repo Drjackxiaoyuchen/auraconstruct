@@ -214,7 +214,7 @@ def review_annotation(input_path,predicted_path,output_dir,*,minimum_overlap=.9)
     return report
 
 
-def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,minimum_overlap=.9,annotation_mode='default',feature_role=None,index_directory=None,index_fingerprint=None,retain_engine_output=False):
+def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,minimum_overlap=.9,annotation_mode='default',feature_role=None,index_directory=None,index_fingerprint=None,retain_engine_output=False,require_query_exclusion=False):
     """Run pLannotate on DNA alone; retain the original for comparison only afterwards."""
     input_path=Path(input_path);output_dir=Path(output_dir)
     raw=input_path.read_bytes();records=read_bytes(raw,input_path.name)
@@ -228,6 +228,8 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,
     private=index_directory is not None or index_fingerprint is not None
     if private and (index_directory is None or not isinstance(index_fingerprint,str) or not re.fullmatch('[0-9a-fA-F]{64}',index_fingerprint)):
         raise ValueError('Supply both private index directory and its 64-character fingerprint.')
+    if require_query_exclusion and not private:
+        raise ValueError('Requiring query exclusion needs an explicit private index and fingerprint.')
     output_dir.mkdir(parents=True,exist_ok=False)
     query=Construct(reference.id,reference.name,reference.sequence,reference.topology,[],input_path.name,'fasta')
     report={'schema_version':1,'status':'running','started_utc':datetime.now(timezone.utc).isoformat(),
@@ -238,6 +240,7 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,
             'annotation_mode':annotation_mode}
     report['source_feature_types']=dict(Counter(f.type for f in reference.features))
     if retain_engine_output:report['retain_engine_output']=True
+    if require_query_exclusion:report['query_exclusion_required']=True
     if private:report['private_index_request']={'directory':str(Path(index_directory).resolve()),'fingerprint':index_fingerprint.lower()}
     report_path=output_dir/'report.json'
     def save():report_path.write_text(json.dumps(report,indent=2))
@@ -248,6 +251,7 @@ def validate_annotation(input_path,output_dir,*,topology=None,feature_type=None,
         options={'mode':annotation_mode}
         if private:options.update(index_directory=index_directory,index_fingerprint=index_fingerprint)
         if retain_engine_output:options['audit_directory']=output_dir/'engine-output'
+        if require_query_exclusion:options['require_query_exclusion']=True
         predicted=plannotate(query,**options)
         comparison=compare_annotations(reference,predicted,feature_type,minimum_overlap,feature_role=feature_role)
         pages=build_pages(predicted,layout='singleline',palette='aureka',coordinates=True,detail='detailed')

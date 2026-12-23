@@ -134,11 +134,13 @@ def plannotate_available():
     return status()['ready']
 
 
-def plannotate(construct, timeout=600, *, mode='default',index_directory=None,index_fingerprint=None,audit_directory=None):
+def plannotate(construct, timeout=600, *, mode='default',index_directory=None,index_fingerprint=None,audit_directory=None,require_query_exclusion=False):
     from . import engine,engine_audit
     private=index_directory is not None or index_fingerprint is not None
     if private and (index_directory is None or index_fingerprint is None):
         raise ValueError('Supply both private index directory and fingerprint.')
+    if require_query_exclusion and not private:
+        raise ValueError('Requiring query exclusion needs an explicit private index and fingerprint.')
     executable = engine.executable()
     readiness=engine.private_index_status(index_directory,index_fingerprint) if private else engine.status()
     if not readiness['ready']:raise ValueError(readiness['reason'])
@@ -146,6 +148,10 @@ def plannotate(construct, timeout=600, *, mode='default',index_directory=None,in
     c = deepcopy(construct)
     if c.topology == "unknown":
         raise ValueError("Set linear or circular topology before running pLannotate.")
+    query_sha256=hashlib.sha256(c.sequence.encode()).hexdigest()
+    if require_query_exclusion and query_sha256 not in readiness['private_index'].get('reference_selection',{}).get('excluded_sequence_sha256',[]):
+        raise ValueError('Private index exclusion mask does not include this complete query DNA SHA-256; '
+                         'build a new index with --exclude-sequence-sha256.')
     audit=engine_audit.prepare(audit_directory)
     with tempfile.TemporaryDirectory(prefix="auraconstruct-") as tmp:
         source = Path(tmp) / "input.fa"
@@ -157,7 +163,8 @@ def plannotate(construct, timeout=600, *, mode='default',index_directory=None,in
         evidence=dict(engine='pLannotate',engine_version=readiness['version'],database_fingerprint=readiness['database_fingerprint'],
                       annotation_mode=mode,command=args,timeout_seconds=timeout,
                       started_utc=datetime.now(timezone.utc).isoformat(),topology=c.topology,
-                      sequence_sha256=hashlib.sha256(c.sequence.encode()).hexdigest())
+                      sequence_sha256=query_sha256)
+        if require_query_exclusion:evidence['query_exclusion_required']=True
         try:
             result = subprocess.run(args, env=engine.environment(executable),capture_output=True, text=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired as exc:
@@ -204,4 +211,5 @@ def plannotate(construct, timeout=600, *, mode='default',index_directory=None,in
                      'topology':c.topology,'features_added':len(c.features)-len(construct.features),
                      'reference':'https://doi.org/10.1093/nar/gkab374'})
         if private:runs[-1]['private_index']=private_metadata
+        if require_query_exclusion:runs[-1]['query_exclusion_required']=True
     return validate(c)
