@@ -134,13 +134,15 @@ def plannotate_available():
     return status()['ready']
 
 
-def plannotate(construct, timeout=600, *, mode='default',index_directory=None,index_fingerprint=None,audit_directory=None,require_query_exclusion=False):
+def plannotate(construct, timeout=600, *, mode='default',index_directory=None,index_fingerprint=None,audit_directory=None,require_query_exclusion=False,retain_engine_table=False):
     from . import engine,engine_audit
     private=index_directory is not None or index_fingerprint is not None
     if private and (index_directory is None or index_fingerprint is None):
         raise ValueError('Supply both private index directory and fingerprint.')
     if require_query_exclusion and not private:
         raise ValueError('Requiring query exclusion needs an explicit private index and fingerprint.')
+    if retain_engine_table and audit_directory is None:
+        raise ValueError('Retaining the native engine table requires a private audit directory.')
     executable = engine.executable()
     readiness=engine.private_index_status(index_directory,index_fingerprint) if private else engine.status()
     if not readiness['ready']:raise ValueError(readiness['reason'])
@@ -152,11 +154,12 @@ def plannotate(construct, timeout=600, *, mode='default',index_directory=None,in
     if require_query_exclusion and query_sha256 not in readiness['private_index'].get('reference_selection',{}).get('excluded_sequence_sha256',[]):
         raise ValueError('Private index exclusion mask does not include this complete query DNA SHA-256; '
                          'build a new index with --exclude-sequence-sha256.')
+    table_flags=engine.table_flags() if retain_engine_table else []
     audit=engine_audit.prepare(audit_directory)
     with tempfile.TemporaryDirectory(prefix="auraconstruct-") as tmp:
         source = Path(tmp) / "input.fa"
         source.write_text(f">construct\n{c.sequence}\n")
-        args = [executable, "batch", "-i", str(source), "-o", tmp, "-f", "annotated", '--cores', '2', *flags]
+        args = [executable, "batch", "-i", str(source), "-o", tmp, "-f", "annotated", '--cores', '2', *flags, *table_flags]
         if private:args+=['-y',readiness['private_index']['config']]
         if c.topology == "linear":
             args.append("--linear")
@@ -165,6 +168,7 @@ def plannotate(construct, timeout=600, *, mode='default',index_directory=None,in
                       started_utc=datetime.now(timezone.utc).isoformat(),topology=c.topology,
                       sequence_sha256=query_sha256)
         if require_query_exclusion:evidence['query_exclusion_required']=True
+        if retain_engine_table:evidence['engine_table_requested']=True
         try:
             result = subprocess.run(args, env=engine.environment(executable),capture_output=True, text=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired as exc:
@@ -178,6 +182,10 @@ def plannotate(construct, timeout=600, *, mode='default',index_directory=None,in
         if result.returncode:
             raise ValueError(f"pLannotate failed: {(result.stderr or result.stdout)[-2000:]}")
         if private:engine.pinned_index(index_directory,index_fingerprint)
+        if retain_engine_table:
+            tables=list(Path(tmp).glob('annotated*.csv'))
+            if len(tables)!=1 or tables[0].is_symlink() or not tables[0].is_file():
+                raise ValueError('pLannotate did not produce exactly one regular native CSV annotation table.')
         outputs = list(Path(tmp).glob("annotated*.gb*"))
         if len(outputs) != 1:
             raise ValueError("pLannotate did not produce exactly one annotated GenBank file.")
@@ -212,4 +220,5 @@ def plannotate(construct, timeout=600, *, mode='default',index_directory=None,in
                      'reference':'https://doi.org/10.1093/nar/gkab374'})
         if private:runs[-1]['private_index']=private_metadata
         if require_query_exclusion:runs[-1]['query_exclusion_required']=True
+        if retain_engine_table:runs[-1]['engine_table_requested']=True
     return validate(c)

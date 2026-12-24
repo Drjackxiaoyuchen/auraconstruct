@@ -57,6 +57,21 @@ def annotation_modes(readiness):
     return modes
 
 
+def table_flags():
+    """Request native CSV only when the installed batch CLI advertises it."""
+    exe=executable()
+    if not exe:raise ValueError('pLannotate is not installed.')
+    try:
+        result=subprocess.run([exe,'batch','--help'],env=environment(exe),capture_output=True,text=True,timeout=20,check=False)
+    except (OSError,subprocess.TimeoutExpired) as exc:
+        raise ValueError('Cannot check installed pLannotate CSV support: '+str(exc)) from exc
+    if result.returncode:raise ValueError('Cannot read installed pLannotate batch help for CSV support.')
+    help_text=re.sub(r'\x1b\[[0-9;]*m','',result.stdout)
+    if not re.search(r'^\s*[│┃|]?\s*(?:-\w,\s*)?--csv(?=[\s,=]|$)',help_text,re.M):
+        raise ValueError('Installed pLannotate does not advertise the --csv option.')
+    return ['--csv']
+
+
 def pinned_index(directory,fingerprint):
     """Verify an explicit private snapshot; never fall back to builtin databases."""
     from .library_index import index_status

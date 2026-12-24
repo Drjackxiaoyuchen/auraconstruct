@@ -33,6 +33,7 @@ def main():
     validation.add_argument('--index-fingerprint',help='Exact private index SHA-256; requires --private-index')
     validation.add_argument('--require-query-exclusion',action='store_true',help='Require the complete query DNA checksum in the pinned private index exclusion mask before search')
     validation.add_argument('--retain-engine-output',action='store_true',help='Retain private raw pLannotate files, logs and a checksummed process manifest')
+    validation.add_argument('--retain-engine-table',action='store_true',help='Also request and retain the native CSV annotation table; implies --retain-engine-output')
     review=sub.add_parser('review-annotation',help='Compare a saved result with source annotations; does not run an annotation engine')
     review.add_argument('input',type=Path,help='Original source sequence with reference annotations')
     review.add_argument('predicted',type=Path,help='Saved result: sequence file, construct JSON or single-record project JSON')
@@ -84,6 +85,7 @@ def main():
             options={}
             if args.retain_engine_output:options['retain_engine_output']=True
             if args.require_query_exclusion:options['require_query_exclusion']=True
+            if args.retain_engine_table:options['retain_engine_table']=True
             if args.private_index is not None or args.index_fingerprint is not None:
                 options.update(index_directory=args.private_index,index_fingerprint=args.index_fingerprint)
             report=validate_annotation(args.input,args.output,topology=args.topology,
